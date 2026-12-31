@@ -61,6 +61,7 @@ git pull
 | setas | trocam o ativo e o gráfico |
 | `tab` | alterna entre ações e FIIs |
 | `/` ou `a` | pesquisa um ativo para adicionar |
+| `p` | cria um alerta de preço para o ativo escolhido |
 | `r` | atualiza os dados |
 | `q` | sai |
 
@@ -80,6 +81,24 @@ Aperte `tab`. O índice do topo muda de Ibovespa para IFIX.
 O ativo entra na tela na hora e fica salvo em `meus_ativos.toml`, na pasta do projeto.
 
 ![Ativo adicionado](imagens/adicionado.png)
+
+### Alerta de preço
+
+1. Escolha o ativo com as setas e aperte `p`.
+2. Digite o preço, como `43,50`, e aperte `enter`. Se o preço estiver acima do atual, o aviso é na subida; se estiver abaixo, na queda.
+
+![Janela do alerta de preço](imagens/alerta.png)
+
+Quando o preço é atingido, o terminal mostra o aviso, toca um som e, no macOS e no Linux, envia uma notificação do sistema.
+Na lista, `○` marca o ativo com alerta esperando e `●`, o que já atingiu.
+
+![Aviso de preço atingido](imagens/atingido.png)
+
+- **Vale por um pregão:** o de hoje ou, se a bolsa já fechou ou não abriu, o próximo. Depois disso, o alerta some.
+- **O terminal precisa estar aberto.** Se você abrir mais tarde no mesmo pregão, ele confere a máxima e a mínima do dia e avisa se o preço passou por lá.
+- **O aviso atrasa:** a cotação da B3 no Yahoo chega cerca de 15 minutos depois e é consultada a cada 2 minutos. Não use no lugar de uma ordem de stop na corretora.
+- Para remover, aperte `p`, escolha o alerta com as setas e aperte `ctrl+x`.
+- No macOS, se a notificação não aparecer, libere o "Editor de Script" em Ajustes do Sistema > Notificações.
 
 ### Remover, renomear ou mudar a ordem
 
@@ -126,7 +145,7 @@ HGLG11 = "Pátria Log"
 
 Listas longas fazem mais pedidos ao Yahoo, que pode recusar alguns. Aperte `r` depois de um tempo.
 
-O último dado de cada fonte fica na pasta de dados do usuário (no macOS, `~/Library/Application Support/Terminal-Mercado/dados`).
+O último dado de cada fonte e os alertas ficam na pasta de dados do usuário (no macOS, `~/Library/Application Support/Terminal-Mercado/dados`).
 Duas variáveis de ambiente mudam os caminhos: `MERCADO_ATIVOS` (arquivo da lista) e `MERCADO_DADOS` (pasta dos dados guardados).
 
 ## Testes
@@ -135,4 +154,8 @@ Duas variáveis de ambiente mudam os caminhos: `MERCADO_ATIVOS` (arquivo da list
 uv run pytest
 ```
 
-Não usam a internet nem mexem na sua lista.
+O `test_tela.py` confere sozinho se a tela, a pesquisa e os alertas funcionam. Só interessa a quem for mudar o código: não usa a internet nem mexe na sua lista.
+
+## Licença
+
+[MIT](LICENSE): pode usar, copiar e modificar, mantendo o aviso de autoria.

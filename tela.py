@@ -13,7 +13,9 @@ from textual.screen import ModalScreen
 from textual.widgets import Input, OptionList, Static
 from textual.widgets.option_list import Option
 
+import alertas
 import fontes
+from alertas import ATINGIDO, VENCIDO, Alerta
 from desenho import br, linha, mes, mini, quando, variacao
 from fontes import BC, GRUPOS, ITENS, MERCADOS, SECOES, YAHOO, Achado, Ativo, Grupo
 
@@ -157,7 +159,7 @@ class Lista(Painel):
         largura = self.content_size.width
         com_codigo = largura >= 58
         com_data = largura >= 78
-        resto = largura - 36 - (7 if com_codigo else 0) - (18 if com_data else 0)
+        resto = largura - 37 - (7 if com_codigo else 0) - (18 if com_data else 0)
         return com_codigo, com_data, max(resto, 1)
 
     def atualizar(self) -> None:
@@ -188,7 +190,7 @@ class Lista(Painel):
                 data = quando(d["data"])
                 fila.append(f"{ativo.unidade.format(br(d['valor'])):>10}", style=f"bold {BRANCO}")
                 fila.append(f"{variacao(d['variacao'])[2:]:>9}", style=tom)
-                fila.append("  ")
+                fila.append(f" {self.app.marca(ativo)} ", style=AMARELO)
                 if l.antigo and not com_data:
                     fila.append(cabe(espaco, data, f"{data[:5]}{data[10:]}"), style=AMARELO)
                 else:
@@ -321,10 +323,11 @@ class Situacao(Static):
 
     def render(self) -> Text:
         largura = self.content_size.width
-        larga = largura >= 94
-        partes = ["↑ ↓ trocar ativo" if larga else "↑↓ ativo", "/ pesquisar", "r atualizar", "q sair"]
+        larga = largura >= 104
+        partes = ["↑ ↓ trocar ativo" if larga else "↑↓ ativo", "/ pesquisar", "p alerta", "r atualizar", "q sair"]
         if len(self.app.grupos) > 1:
-            partes.insert(1, "tab ações/FIIs")
+            outro = "FIIs" if self.app.grupo.secao == "acoes" else "ações"
+            partes.insert(1, "tab ações/FIIs" if larga else f"tab {outro}")
         teclas = ("   " if larga else "  ").join(partes)
         avisos = [self.aviso(f) for f in (YAHOO, BC)]
         avisos = [a for a in avisos if a]
@@ -430,6 +433,85 @@ class Pesquisa(ModalScreen[Achado | None]):
         self.dismiss(self.achados[evento.option_index])
 
 
+class Alertas(ModalScreen[float | None]):
+    """Devolve o preço do alerta novo. Os que já existem aparecem embaixo e podem ser removidos."""
+
+    BINDINGS = [
+        Binding("escape", "dismiss(None)", "Fechar"),
+        Binding("up", "mover(-1)", "Anterior", priority=True),
+        Binding("down", "mover(1)", "Próximo", priority=True),
+        Binding("ctrl+x", "remover", "Remover", priority=True),
+    ]
+
+    def __init__(self, ativo: Ativo) -> None:
+        super().__init__()
+        self.ativo = ativo
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="caixa"):
+            yield Input(placeholder="Preço, como 43,50", restrict=r"[R$ 0-9.,]*")
+            yield Static(id="previa")
+            yield OptionList()
+            yield Static(id="aviso")
+
+    def on_mount(self) -> None:
+        self.query_one("#caixa").border_title = f"Alerta de preço · {self.ativo.curto}"
+        self.query_one(OptionList).can_focus = False
+        self.on_input_changed()
+        self.mostrar()
+
+    def mostrar(self) -> None:
+        todos, lista = self.app.alertas, self.query_one(OptionList)
+        escolhido = lista.highlighted or 0
+        lista.clear_options()
+        for a in todos:
+            estado = f"atingido {a.atingido[11:16]}" if a.atingido else "esperando"
+            lista.add_option(Option(Text.assemble(
+                (f"{a.codigo.removesuffix('.SA'):<8}", AMBAR), (f"{a.texto:<28}", BRANCO),
+                (f"{self.app.simbolo(a)} {estado}", AMARELO if a.atingido else CINZA))))
+        lista.display = bool(todos)
+        lista.highlighted = min(escolhido, len(todos) - 1) if todos else None
+        teclas = "enter criar   esc fechar"
+        self.query_one("#aviso", Static).update(f"{teclas}   ↑ ↓ e ctrl+x remover" if todos else teclas)
+
+    def ler(self) -> tuple[float | None, str]:
+        """O preço digitado, se servir para um alerta, e a frase que explica o que vai acontecer."""
+        dado = self.app.leituras[self.ativo.codigo].dado
+        if not dado:
+            return None, f"Ainda sem cotação de {self.ativo.curto} para comparar."
+        texto = self.query_one(Input).value
+        if not texto.strip():
+            return None, f"Agora em R$ {br(dado['valor'])}. Digite o preço que quer esperar."
+        preco = alertas.ler_preco(texto)
+        if preco is None:
+            return None, "Digite um preço, como 43,50."
+        if preco == round(dado["valor"], 2):
+            return None, f"{self.ativo.curto} já está em R$ {br(preco)}."
+        if any(a.codigo == self.ativo.codigo and a.preco == preco and not a.atingido for a in self.app.alertas):
+            return None, "Esse alerta já existe."
+        distancia = variacao((preco / dado["valor"] - 1) * 100)[2:]
+        return preco, f"Avisa se {alertas.criar(self.ativo.codigo, preco, dado).texto} ({distancia})."
+
+    def on_input_changed(self) -> None:
+        self.query_one("#previa", Static).update(self.ler()[1])
+
+    def on_input_submitted(self) -> None:
+        preco, _ = self.ler()
+        if preco:
+            self.dismiss(preco)
+
+    def action_mover(self, passo: int) -> None:
+        if self.app.alertas:
+            lista = self.query_one(OptionList)
+            lista.highlighted = ((lista.highlighted or 0) + passo) % len(self.app.alertas)
+
+    def action_remover(self) -> None:
+        if self.app.alertas:
+            self.app.remover_alerta(self.app.alertas[self.query_one(OptionList).highlighted or 0])
+            self.mostrar()
+            self.on_input_changed()
+
+
 class Terminal(App):
     TITLE = "Terminal de mercado"
     ENABLE_COMMAND_PALETTE = False
@@ -438,6 +520,7 @@ class Terminal(App):
         Binding("down,right", "mover(1)", "Próxima", priority=True),
         Binding("tab", "trocar_grupo", "Ações/FIIs", priority=True),
         Binding("slash,a", "pesquisar", "Pesquisar"),
+        Binding("p", "alertar", "Alerta de preço"),
         Binding("r", "atualizar", "Atualizar"),
         Binding("q,escape", "quit", "Sair"),
     ]
@@ -457,7 +540,7 @@ class Terminal(App):
     #pequena {{ display: none; height: 1fr; content-align: center middle; }}
     .pequena #tudo {{ display: none; }}
     .pequena #pequena {{ display: block; }}
-    Pesquisa {{ align: center top; background: #000000 70%; }}
+    Pesquisa, Alertas {{ align: center top; background: #000000 70%; }}
     #caixa {{
         width: 64; height: auto; margin-top: 3; padding: 0 1; background: #000000;
         border: round {AMBAR}; border-title-color: {AMBAR}; border-title-style: bold;
@@ -466,6 +549,7 @@ class Terminal(App):
     #caixa OptionList {{ height: auto; max-height: 10; background: #000000; border: none; padding: 0;
         scrollbar-size-vertical: 1; scrollbar-color: #4a4a4a; scrollbar-background: #000000; }}
     #caixa OptionList > .option-list--option-highlighted {{ background: #3a2a08; }}
+    #previa {{ margin: 0 0 1 0; }}
     #aviso {{ color: {CINZA}; margin: 1 0 0 0; }}
     """
 
@@ -477,6 +561,12 @@ class Terminal(App):
         self.posicao = {secao: 0 for secao in SECOES}  # ativo escolhido em cada grupo
         self.linhas_da_lista = 7
         self.leituras = {i.chave: Leitura(fontes.ler_guardado(i.chave)) for i in self.itens}
+        self.alertas = alertas.carregar()
+        for codigo in {a.codigo for a in self.alertas} - set(self.leituras):
+            # O ativo saiu da lista, mas o alerta continua: segue sendo consultado.
+            curto = codigo.removesuffix(".SA")
+            self.itens.append(fontes.item_yahoo(fontes.da_b3(curto, curto), curto))
+            self.leituras[codigo] = Leitura(fontes.ler_guardado(codigo))
         self.falha_em: dict[str, datetime] = {}
         self.ultima_consulta: datetime | None = None
 
@@ -586,6 +676,61 @@ class Terminal(App):
             self.leituras[item.chave] = Leitura(fontes.ler_guardado(item.chave))
             self.run_worker(self.buscar(item), group=item.chave, exclusive=True)
 
+    def action_alertar(self) -> None:
+        ativo = self.ativo
+        self.push_screen(Alertas(ativo), lambda preco: self.criar_alerta(ativo, preco) if preco else None)
+
+    def criar_alerta(self, ativo: Ativo, preco: float) -> None:
+        dado = self.leituras[ativo.codigo].dado
+        novo = alertas.criar(ativo.codigo, preco, dado)
+        self.alertas = [a for a in self.alertas if (a.codigo, a.preco) != (novo.codigo, novo.preco)] + [novo]
+        hoje = alertas.pregao(novo, dado) == dado["data"][:10]
+        if self.salvar_alertas():
+            self.notify(f"Aviso se {ativo.curto} {novo.texto}. Vale no {'pregão de hoje' if hoje else 'próximo pregão'}.")
+        self.redesenhar()
+
+    def remover_alerta(self, alerta: Alerta) -> None:
+        self.alertas.remove(alerta)
+        self.salvar_alertas()
+        self.redesenhar()
+
+    def salvar_alertas(self) -> bool:
+        try:
+            alertas.salvar(self.alertas)
+        except OSError:
+            self.notify("Os alertas valem só até você fechar: não foi possível salvar.", severity="warning")
+            return False
+        return True
+
+    def simbolo(self, alerta: Alerta) -> str:
+        return "●" if alerta.atingido else "○"
+
+    def marca(self, ativo: Ativo) -> str:
+        """Sinal na lista: ○ espera o preço, ● já atingiu."""
+        simbolos = [self.simbolo(a) for a in self.alertas if a.codigo == ativo.codigo]
+        return "●" if "●" in simbolos else "○" if simbolos else " "
+
+    def conferir_alertas(self, codigo: str, dado: dict) -> None:
+        mudou = False
+        for a in [a for a in self.alertas if a.codigo == codigo]:
+            estado = alertas.conferir(a, dado)
+            if estado == VENCIDO:
+                self.alertas.remove(a)
+            elif estado == ATINGIDO and not a.atingido:
+                a.atingido = dado["data"]
+                titulo = f"{codigo.removesuffix('.SA')} atingiu R$ {br(a.preco)}"
+                texto = f"Cotação das {quando(dado['data'])[-5:]}: R$ {br(dado['valor'])}"
+                self.notify(texto, title=titulo, severity="warning", timeout=60)
+                self.bell()
+                alertas.avisar_sistema(titulo, texto)
+            else:
+                continue
+            mudou = True
+        if mudou:
+            self.salvar_alertas()
+            if isinstance(self.screen, Alertas):
+                self.screen.mostrar()
+
     def action_atualizar(self) -> None:
         for fonte in INTERVALO:
             self.consultar(fonte)
@@ -604,6 +749,7 @@ class Terminal(App):
             leitura.estado = "falhou"
             self.falha_em[item.fonte] = datetime.now(fontes.BRASILIA)
         else:
+            self.conferir_alertas(item.chave, leitura.dado)
             try:
                 fontes.guardar(item.chave, leitura.dado)
             except OSError:

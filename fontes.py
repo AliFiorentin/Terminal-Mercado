@@ -250,6 +250,7 @@ def _cotacao(ativo: Ativo) -> dict:
     anterior = numero(resumo["chartPreviousClose"])
     if preco <= 0 or anterior <= 0 or historico.empty:
         raise SemDado(f"{ativo.codigo} sem preço")
+    maxima, minima = resumo.get("regularMarketDayHigh"), resumo.get("regularMarketDayLow")
     momento = resumo["regularMarketTime"]
     dias = [d.date().isoformat() for d in historico.index]
     fechamentos = [numero(v) for v in historico]
@@ -259,6 +260,8 @@ def _cotacao(ativo: Ativo) -> dict:
         "valor": preco,
         "anterior": anterior,
         "variacao": (preco / anterior - 1) * 100,
+        "maxima": numero(maxima) if maxima else None,
+        "minima": numero(minima) if minima else None,
         "data": momento.tz_convert(BRASILIA).isoformat(),
         "dias": dias,
         "fechamentos": fechamentos,

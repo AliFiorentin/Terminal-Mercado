@@ -5,7 +5,7 @@ import os
 import shutil
 import time
 import tomllib
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import pandas as pd
@@ -16,6 +16,7 @@ from yfinance.exceptions import YFPricesMissingError
 EXEMPLO = Path(__file__).with_name("ativos.toml")
 os.environ["MERCADO_ATIVOS"] = str(EXEMPLO)
 
+import alertas
 import desenho
 import fontes
 import tela
@@ -28,6 +29,7 @@ def exemplo(item):
     if item.fonte == YAHOO:
         serie = [167000.0 + n if item.chave == "^BVSP" else 1234.5 + n for n in range(125)]
         return {"valor": serie[-1], "anterior": serie[-1] * 1.12, "variacao": -10.71,
+                "maxima": serie[-1] + 1.5, "minima": serie[-1] - 1.5,
                 "data": "2026-12-29T10:44:00-03:00", "dias": DIAS, "fechamentos": serie}
     if item.chave == "focus":
         return {"ano": 2027, "data": "2026-12-24",
@@ -42,6 +44,7 @@ def pasta(tmp_path, monkeypatch):
     monkeypatch.setattr(fontes, "PROJETO", tmp_path)
     monkeypatch.setenv("MERCADO_ATIVOS", str(tmp_path / "ativos.toml"))
     monkeypatch.setattr(tela, "ESPERA_DIGITAR", 0)
+    monkeypatch.setattr(alertas, "avisar_sistema", lambda *_: None)  # nada de notificação de verdade
     shutil.copy(EXEMPLO, tmp_path)
     return tmp_path
 
@@ -349,3 +352,141 @@ def test_acrescentar_preserva_o_arquivo_da_pessoa(pasta, monkeypatch):
     assert lista.read_text(encoding="utf-8") == (
         '# minha lista\n[acoes]  # comentário\nPETR4 = "Petrobras"\n\n# fim\nTAEE11 = "Taesa \\"T\\""\n'
         '\n[fiis]\nVGIR11 = "Valora"\n')
+
+
+# --- Alerta de preço ---------------------------------------------------------
+
+
+@pytest.mark.parametrize("texto, preco", [
+    ("43", 43), ("43,50", 43.5), ("43.50", 43.5), ("43,", 43), ("R$ 1.234,50", 1234.5), ("1.234", 1234),
+    ("", None), ("0", None), ("4,3,2", None), ("43,505", None), ("R$", None),
+])
+def test_ler_preco(texto, preco):
+    assert alertas.ler_preco(texto) == preco
+
+
+def cot(dia, valor, maxima=None, minima=None, hora="15:00"):
+    """Cotação de um dia. A bolsa abriu em 28, 29 e 30/12 e só volta em 04/01."""
+    dias = [d for d in ("2026-12-28", "2026-12-29", "2026-12-30", "2027-01-04") if d <= dia]
+    return {"valor": valor, "maxima": maxima, "minima": minima, "data": f"{dia}T{hora}:00-03:00", "dias": dias}
+
+
+def alerta(monkeypatch, criado, preco, cotacao):
+    monkeypatch.setattr(alertas, "agora", lambda: datetime.fromisoformat(f"{criado}:00-03:00"))
+    return alertas.criar("PETR4.SA", preco, cotacao)
+
+
+@pytest.mark.parametrize("preco, depois, estado", [
+    (43, cot("2026-12-29", 42.99), "esperando"),
+    (43, cot("2026-12-29", 42.999999), "atingido"),  # o Yahoo manda 42.999999 no lugar de 43
+    (43, cot("2026-12-29", 42, maxima=43.1), "atingido"),  # passou por 43 entre duas consultas
+    (40, cot("2026-12-29", 40.01, minima=40.01), "esperando"),
+    (40, cot("2026-12-29", 39.5), "atingido"),
+    (40, cot("2026-12-29", 41, minima=39.9), "atingido"),
+    (43, cot("2026-12-30", 50), "vencido"),  # só valia no dia 29
+])
+def test_alerta_dispara_na_subida_e_na_queda(monkeypatch, preco, depois, estado):
+    a = alerta(monkeypatch, "2026-12-29T11:00", preco, cot("2026-12-29", 41.8, maxima=42, minima=41))
+    assert alertas.conferir(a, depois) == estado
+
+
+def test_alerta_ignora_preco_atingido_antes_de_ele_existir(monkeypatch):
+    antes = cot("2026-12-29", 41.8, maxima=43.2, minima=41)
+    a = alerta(monkeypatch, "2026-12-29T14:00", 43, antes)
+    assert alertas.conferir(a, antes) == "esperando"
+    assert alertas.conferir(a, cot("2026-12-29", 43, maxima=43.2)) == "atingido"
+
+
+@pytest.mark.parametrize("criado, vale_em", [
+    ("2026-12-30T09:00", "2026-12-30"),  # antes de abrir
+    ("2026-12-29T18:30", "2026-12-30"),  # depois de fechar
+    ("2026-12-31T12:00", "2027-01-04"),  # dia sem pregão
+])
+def test_alerta_fora_do_horario_vale_no_proximo_pregao(monkeypatch, criado, vale_em):
+    anterior = cot("2026-12-29", 41.8, maxima=43.2)
+    a = alerta(monkeypatch, criado, 43, anterior)
+    assert alertas.conferir(a, anterior) == "esperando"
+    assert alertas.conferir(a, cot(vale_em, 42, maxima=43.1)) == "atingido"
+    if vale_em == "2026-12-30":
+        assert alertas.conferir(a, cot("2027-01-04", 50)) == "vencido"
+
+
+def com_alerta(monkeypatch, *teclas, depois=None, tamanho=(80, 24)):
+    """Abre o alerta de PETR4 (agora em 1.358,50), aperta as teclas e muda a cotação para `depois`."""
+    preparar(monkeypatch)
+    monkeypatch.setattr(alertas, "agora", lambda: datetime.fromisoformat("2026-12-29T11:00:00-03:00"))
+    avisos, visto = [], {}
+    monkeypatch.setattr(alertas, "avisar_sistema", lambda *a: avisos.append(a))
+
+    async def roteiro(app, piloto):
+        await piloto.press("p", *teclas)
+        visto["previa"] = str(app.screen.query_one("#previa").render()) if len(app.screen_stack) > 1 else ""
+        visto["janela"] = "\n".join("".join(p.text for p in f) for f in app.screen._compositor.render_strips())
+        if len(app.screen_stack) > 1:
+            await piloto.press("escape")
+        await piloto.pause()
+        [item] = [i for i in app.itens if i.chave == "PETR4.SA"]
+        for valor in depois or []:
+            nova = exemplo(item) | {"valor": valor, "maxima": valor, "minima": valor}
+            await app.buscar(fontes.Item(item.chave, item.nome, item.fonte, lambda: nova))
+        visto["marca"] = app.marca(app.ativo)
+        visto["mensagens"] = [f"{n.title} {n.message}" for n in app._notifications]
+
+    visto["texto"] = abrir(tamanho, roteiro)
+    return visto, avisos, alertas.carregar()
+
+
+def test_alerta_criado_na_tela_avisa_uma_vez(monkeypatch):
+    v, avisos, salvos = com_alerta(monkeypatch, *"1400", "enter", depois=[1399, 1401, 1405])
+    assert avisos == [("PETR4 atingiu R$ 1.400,00", "Cotação das 10:44: R$ 1.401,00")]
+    assert v["marca"] == "●" and "●" in v["texto"]
+    assert any("subir até R$ 1.400,00. Vale no pregão de hoje" in m for m in v["mensagens"])
+    assert [(a.codigo, a.preco, a.sobe, bool(a.atingido)) for a in salvos] == [("PETR4.SA", 1400, True, True)]
+
+
+def test_alerta_de_queda_espera_e_fica_marcado(monkeypatch):
+    v, avisos, salvos = com_alerta(monkeypatch, *"1.300,50", "enter", depois=[1301])
+    assert (avisos, v["marca"], salvos[0].sobe) == ([], "○", False)
+
+
+@pytest.mark.parametrize("digitado, previa", [
+    ("", "Agora em R$ 1.358,50"), ("1358,50", "já está em"), ("1,2,3", "Digite um preço"),
+])
+def test_alerta_sem_preco_valido_nao_e_criado(monkeypatch, digitado, previa):
+    v, _, salvos = com_alerta(monkeypatch, *digitado, "enter")
+    assert previa in v["previa"] and salvos == []
+
+
+@pytest.mark.parametrize("tamanho", [(80, 24), (120, 36)])
+def test_alerta_salvo_volta_repete_nao_e_e_removido(monkeypatch, tamanho):
+    monkeypatch.setattr(alertas, "agora", lambda: datetime.fromisoformat("2026-12-29T11:00:00-03:00"))
+    base = exemplo(fontes.Item("PETR4.SA", "PETR4", YAHOO, None))
+    # MGLU9 não está na lista: o alerta continua valendo e a cotação continua sendo buscada.
+    monkeypatch.setattr(fontes, "cotacao", lambda a: base)
+    alertas.salvar([alertas.criar("PETR4.SA", 1400, base), alertas.criar("MGLU9.SA", 1300, base)])
+    v, _, salvos = com_alerta(monkeypatch, *"1400", tamanho=tamanho)
+    assert "já existe" in v["previa"] and len(salvos) == 2
+    assert "subir até R$ 1.400,00" in v["janela"] and "MGLU9" in v["janela"] and "ctrl+x remover" in v["janela"]
+    assert "…" not in v["janela"]
+    v, _, salvos = com_alerta(monkeypatch, "down", "ctrl+x", tamanho=tamanho)
+    assert [a.codigo for a in salvos] == ["PETR4.SA"] and v["marca"] == "○"
+
+
+def test_alerta_vencido_some(monkeypatch):
+    base = exemplo(fontes.Item("PETR4.SA", "PETR4", YAHOO, None)) | {"data": "2026-12-28T15:00:00-03:00"}
+    monkeypatch.setattr(alertas, "agora", lambda: datetime.fromisoformat("2026-12-28T11:00:00-03:00"))
+    base["dias"] = [*base["dias"], "2026-12-28"]
+    antigo = alertas.criar("PETR4.SA", 1300, base)
+    alertas.salvar([antigo])
+    vence = exemplo(fontes.Item("PETR4.SA", "PETR4", YAHOO, None))
+    vence["dias"] = [*vence["dias"], "2026-12-28", "2026-12-29"]
+    assert alertas.conferir(antigo, vence) == "vencido"
+    monkeypatch.setitem(globals(), "exemplo", lambda i, e=exemplo: e(i) | (
+        {"dias": vence["dias"]} if i.fonte == YAHOO else {}))
+    _, avisos, salvos = com_alerta(monkeypatch)
+    assert (avisos, salvos) == ([], [])
+
+
+def test_arquivo_de_alertas_estragado_nao_impede_abrir(pasta):
+    (pasta / "alertas.json").write_text('{"data": "2026-12-29", "alertas": [{"x": 1}]}', encoding="utf-8")
+    assert alertas.carregar() == []
