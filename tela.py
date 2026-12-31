@@ -9,16 +9,18 @@ from rich.text import Text
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
-from textual.widgets import Static
+from textual.screen import ModalScreen
+from textual.widgets import Input, OptionList, Static
+from textual.widgets.option_list import Option
 
 import fontes
 from desenho import br, linha, mes, mini, quando, variacao
-from fontes import BC, GRUPOS, ITENS, MERCADOS, YAHOO, Ativo, Grupo
+from fontes import BC, GRUPOS, ITENS, MERCADOS, SECOES, YAHOO, Achado, Ativo, Grupo
 
 PRAZO = 20  # segundos até declarar que a fonte não respondeu
 INTERVALO = {YAHOO: 120, BC: 1800}
 LARGURA_MINIMA, ALTURA_MINIMA = 80, 24
-MAIOR_GRUPO = max(len(g.ativos) for g in GRUPOS)
+ESPERA_DIGITAR = 0.4  # segundos sem digitar até pesquisar
 
 AMBAR, VERDE, VERMELHO, AMARELO = "#ffa028", "#00d26a", "#ff5555", "#ffe000"
 BRANCO, CINZA = "#f2f2f2", "#9a9a9a"
@@ -45,6 +47,34 @@ def cor(valor: float) -> str:
 
 def cabe(largura: int, *opcoes: str) -> str:
     return next((o for o in opcoes if len(o) <= largura), opcoes[-1][:largura])
+
+
+async def em_linha_propria(funcao):
+    """Roda em uma linha de execução própria: fonte lenta não trava a tela nem a saída."""
+    laco = asyncio.get_running_loop()
+    resposta = laco.create_future()
+
+    def entregar(dado, erro) -> None:
+        if resposta.done():
+            return
+        if erro:
+            resposta.set_exception(erro)
+        else:
+            resposta.set_result(dado)
+
+    def trabalho() -> None:
+        dado, erro = None, None
+        try:
+            dado = funcao()
+        except Exception as e:  # qualquer falha da fonte vira aviso na tela
+            erro = e
+        try:
+            laco.call_soon_threadsafe(entregar, dado, erro)
+        except RuntimeError:
+            pass  # o programa já foi fechado
+
+    threading.Thread(target=trabalho, daemon=True).start()
+    return await asyncio.wait_for(resposta, PRAZO)
 
 
 def pontas(esquerda: Text, direita: Text, largura: int) -> Text:
@@ -229,7 +259,7 @@ class Brasil(Painel):
     fonte = BC
 
     def leituras(self) -> list[Leitura]:
-        return [self.app.leituras[i.chave] for i in ITENS if i.fonte == BC]
+        return [self.app.leituras[i.chave] for i in self.app.itens if i.fonte == BC]
 
     def rodape(self) -> str:
         # Cada linha deste painel traz a própria data.
@@ -291,13 +321,16 @@ class Situacao(Static):
 
     def render(self) -> Text:
         largura = self.content_size.width
-        abas = "   tab ações/FIIs" if len(GRUPOS) > 1 else ""
-        teclas = f"↑ ↓ trocar ativo{abas}   r atualizar   q sair"
+        larga = largura >= 94
+        partes = ["↑ ↓ trocar ativo" if larga else "↑↓ ativo", "/ pesquisar", "r atualizar", "q sair"]
+        if len(self.app.grupos) > 1:
+            partes.insert(1, "tab ações/FIIs")
+        teclas = ("   " if larga else "  ").join(partes)
         avisos = [self.aviso(f) for f in (YAHOO, BC)]
         avisos = [a for a in avisos if a]
         if not avisos:
             hora = self.app.ultima_consulta
-            texto = f"Última consulta: {hora:%H:%M}" if hora else "Buscando dados…"
+            texto = f"{'Última consulta' if larga else 'Consulta'}: {hora:%H:%M}" if hora else "Buscando dados…"
             return pontas(Text(teclas, style=CINZA), Text(texto, style=CINZA), largura)
         if len(avisos) == 1:
             curto, longo = avisos[0]
@@ -309,7 +342,7 @@ class Situacao(Static):
         return Text(texto, style=f"bold {AMARELO}")
 
     def aviso(self, fonte: str) -> tuple[str, str] | None:
-        itens = [i for i in ITENS if i.fonte == fonte]
+        itens = [i for i in self.app.itens if i.fonte == fonte]
         falhas = [i for i in itens if self.app.leituras[i.chave].estado == "falhou"]
         if not falhas:
             return None
@@ -328,6 +361,75 @@ class Situacao(Static):
         return f"{sigla}{quais} não respondeu. {fim_curto}", longo
 
 
+class Pesquisa(ModalScreen[Achado | None]):
+    """Barra de pesquisa: devolve o papel escolhido, ou nada se a pessoa desistir."""
+
+    BINDINGS = [
+        Binding("escape", "dismiss(None)", "Fechar"),
+        Binding("up", "mover(-1)", "Anterior", priority=True),
+        Binding("down", "mover(1)", "Próximo", priority=True),
+    ]
+
+    def __init__(self, na_lista: set[str]) -> None:
+        super().__init__()
+        self.na_lista = na_lista
+        self.achados: list[Achado] = []
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="caixa"):
+            yield Input(placeholder="Nome ou código: Itaú, logística, HGLG11")
+            yield OptionList()
+            yield Static(id="aviso")
+
+    def on_mount(self) -> None:
+        self.query_one("#caixa").border_title = "Pesquisar ativo da B3"
+        self.query_one(OptionList).can_focus = False  # o cursor fica sempre na barra
+        self.mostrar([], "Digite pelo menos 2 letras.")
+
+    def mostrar(self, achados: list[Achado], aviso: str) -> None:
+        self.achados = achados
+        lista = self.query_one(OptionList)
+        lista.clear_options()
+        for a in achados:
+            preco = f"R$ {br(a.preco)}" if a.preco is not None else ""
+            nota = "já na lista" if a.codigo in self.na_lista else ""
+            lista.add_option(Option(Text.assemble(
+                (f"{a.codigo:<8}", AMBAR), (f"{a.pregao:<14}", BRANCO), (f"{SECOES[a.secao][0]:<7}", CINZA),
+                (f"{preco:>12}", BRANCO), (f"  {nota}", CINZA))))
+        lista.display = bool(achados)
+        lista.highlighted = 0 if achados else None
+        self.query_one("#aviso", Static).update(aviso)
+
+    def on_input_changed(self, evento: Input.Changed) -> None:
+        self.run_worker(self.procurar(evento.value.strip()), exclusive=True)
+
+    async def procurar(self, texto: str) -> None:
+        if len(texto) < 2:
+            self.mostrar([], "Digite pelo menos 2 letras.")
+            return
+        self.mostrar([], "Pesquisando…")
+        await asyncio.sleep(ESPERA_DIGITAR)
+        try:
+            achados = await em_linha_propria(lambda: fontes.procurar(texto))
+        except Exception:
+            self.mostrar([], "O Yahoo Finance não respondeu. Tente de novo.")
+            return
+        self.mostrar(achados, "↑ ↓ escolher   enter adicionar   esc fechar" if achados
+                     else "Nada encontrado na B3. Tente o código ou parte do nome.")
+
+    def action_mover(self, passo: int) -> None:
+        if self.achados:
+            lista = self.query_one(OptionList)
+            lista.highlighted = ((lista.highlighted or 0) + passo) % len(self.achados)
+
+    def on_input_submitted(self) -> None:
+        if self.achados:
+            self.dismiss(self.achados[self.query_one(OptionList).highlighted or 0])
+
+    def on_option_list_option_selected(self, evento: OptionList.OptionSelected) -> None:
+        self.dismiss(self.achados[evento.option_index])
+
+
 class Terminal(App):
     TITLE = "Terminal de mercado"
     ENABLE_COMMAND_PALETTE = False
@@ -335,6 +437,7 @@ class Terminal(App):
         Binding("up,left", "mover(-1)", "Anterior", priority=True),
         Binding("down,right", "mover(1)", "Próxima", priority=True),
         Binding("tab", "trocar_grupo", "Ações/FIIs", priority=True),
+        Binding("slash,a", "pesquisar", "Pesquisar"),
         Binding("r", "atualizar", "Atualizar"),
         Binding("q,escape", "quit", "Sair"),
     ]
@@ -347,8 +450,6 @@ class Terminal(App):
     }}
     Painel.antigo {{ border-subtitle-color: {AMARELO}; }}
     Faixa {{ height: 5; }}
-    Lista {{ height: {min(MAIOR_GRUPO, 7) + 2}; }}
-    .alta Lista {{ height: {min(MAIOR_GRUPO, 12) + 2}; }}
     Brasil {{ width: 30; }}
     .larga Brasil {{ width: 40; }}
     .larga Painel {{ padding: 0 1; }}
@@ -356,23 +457,36 @@ class Terminal(App):
     #pequena {{ display: none; height: 1fr; content-align: center middle; }}
     .pequena #tudo {{ display: none; }}
     .pequena #pequena {{ display: block; }}
+    Pesquisa {{ align: center top; background: #000000 70%; }}
+    #caixa {{
+        width: 64; height: auto; margin-top: 3; padding: 0 1; background: #000000;
+        border: round {AMBAR}; border-title-color: {AMBAR}; border-title-style: bold;
+    }}
+    #caixa Input {{ background: #1a1a1a; border: none; height: 1; margin: 1 0; }}
+    #caixa OptionList {{ height: auto; max-height: 10; background: #000000; border: none; padding: 0;
+        scrollbar-size-vertical: 1; scrollbar-color: #4a4a4a; scrollbar-background: #000000; }}
+    #caixa OptionList > .option-list--option-highlighted {{ background: #3a2a08; }}
+    #aviso {{ color: {CINZA}; margin: 1 0 0 0; }}
     """
 
     def __init__(self) -> None:
         super().__init__()
+        self.grupos = [Grupo(g.secao, list(g.ativos)) for g in GRUPOS]
+        self.itens = list(ITENS)
         self.aba = 0
-        self.posicao = [0] * len(GRUPOS)  # ativo escolhido em cada grupo
-        self.leituras = {i.chave: Leitura(fontes.ler_guardado(i.chave)) for i in ITENS}
+        self.posicao = {secao: 0 for secao in SECOES}  # ativo escolhido em cada grupo
+        self.linhas_da_lista = 7
+        self.leituras = {i.chave: Leitura(fontes.ler_guardado(i.chave)) for i in self.itens}
         self.falha_em: dict[str, datetime] = {}
         self.ultima_consulta: datetime | None = None
 
     @property
     def grupo(self) -> Grupo:
-        return GRUPOS[self.aba]
+        return self.grupos[self.aba]
 
     @property
     def escolhida(self) -> int:
-        return self.posicao[self.aba]
+        return self.posicao[self.grupo.secao]
 
     @property
     def ativo(self) -> Ativo:
@@ -397,60 +511,94 @@ class Terminal(App):
 
     def on_resize(self, evento) -> None:
         largura, altura = evento.size
-        self.screen.set_class(largura < LARGURA_MINIMA or altura < ALTURA_MINIMA, "pequena")
-        self.screen.set_class(largura >= 110, "larga")
-        self.screen.set_class(altura >= 32, "alta")
+        principal = self.screen_stack[0]
+        principal.set_class(largura < LARGURA_MINIMA or altura < ALTURA_MINIMA, "pequena")
+        principal.set_class(largura >= 110, "larga")
+        self.linhas_da_lista = 12 if altura >= 32 else 7
+        self.redesenhar()
 
     def redesenhar(self) -> None:
-        for painel in self.query(Painel):
+        principal = self.screen_stack[0]  # com a pesquisa aberta, a tela da frente é outra
+        maior = max(len(g.ativos) for g in self.grupos)
+        for lista in principal.query(Lista):
+            lista.styles.height = min(maior, self.linhas_da_lista) + 2
+        for painel in principal.query(Painel):
             painel.atualizar()
-        self.query_one(Situacao).refresh()
+        for situacao in principal.query(Situacao):
+            situacao.refresh()
 
     def action_mover(self, passo: int) -> None:
-        self.posicao[self.aba] = (self.escolhida + passo) % len(self.grupo.ativos)
+        self.posicao[self.grupo.secao] = (self.escolhida + passo) % len(self.grupo.ativos)
         self.redesenhar()
 
     def action_trocar_grupo(self) -> None:
-        self.aba = (self.aba + 1) % len(GRUPOS)
+        self.aba = (self.aba + 1) % len(self.grupos)
         self.redesenhar()
+
+    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        # Setas e tab têm prioridade sobre tudo; com a pesquisa aberta, elas são da pesquisa.
+        return action not in ("mover", "trocar_grupo") or len(self.screen_stack) == 1
+
+    def action_pesquisar(self) -> None:
+        self.push_screen(Pesquisa({a.curto for g in self.grupos for a in g.ativos}), self.escolheu)
+
+    def escolheu(self, achado: Achado | None) -> None:
+        if achado and not self.selecionar(achado.codigo):
+            self.run_worker(self.adicionar(achado), group="adicionar")
+
+    def selecionar(self, codigo: str) -> bool:
+        """Leva a tela até o ativo, se ele já estiver em algum grupo."""
+        for aba, grupo in enumerate(self.grupos):
+            for n, ativo in enumerate(grupo.ativos):
+                if ativo.curto == codigo:
+                    self.aba, self.posicao[grupo.secao] = aba, n
+                    self.redesenhar()
+                    return True
+        return False
+
+    async def adicionar(self, achado: Achado) -> None:
+        try:
+            nome = await em_linha_propria(lambda: fontes.nome_para_a_tela(achado))
+        except Exception:
+            nome = fontes.nome_curto(achado, "")
+        if self.selecionar(achado.codigo):
+            return
+        grupo = next((g for g in self.grupos if g.secao == achado.secao), None)
+        if grupo is None:
+            grupo = Grupo(achado.secao, [])
+            self.grupos.append(grupo)
+            self.grupos.sort(key=lambda g: list(SECOES).index(g.secao))
+            self.incluir_item(fontes.item_yahoo(grupo.indice, grupo.indice.nome))
+        ativo = fontes.da_b3(achado.codigo, nome)
+        grupo.ativos.append(ativo)
+        self.incluir_item(fontes.item_yahoo(ativo, ativo.curto))
+        self.selecionar(achado.codigo)
+        try:
+            arquivo = fontes.acrescentar(achado.codigo, nome, achado.secao)
+        except (OSError, ValueError):
+            self.notify(f"{achado.codigo} entrou só até você fechar: não foi possível salvar a lista.", severity="warning")
+        else:
+            self.notify(f"{achado.codigo} adicionado em {grupo.titulo} e salvo em {arquivo.name}.")
+
+    def incluir_item(self, item: fontes.Item) -> None:
+        if item.chave not in self.leituras:
+            self.itens.append(item)
+            self.leituras[item.chave] = Leitura(fontes.ler_guardado(item.chave))
+            self.run_worker(self.buscar(item), group=item.chave, exclusive=True)
 
     def action_atualizar(self) -> None:
         for fonte in INTERVALO:
             self.consultar(fonte)
 
     def consultar(self, fonte: str) -> None:
-        for item in ITENS:
+        for item in self.itens:
             if item.fonte == fonte:
                 self.run_worker(self.buscar(item), group=item.chave, exclusive=True)
 
     async def buscar(self, item: fontes.Item) -> None:
-        """Busca em uma linha de execução própria: fonte lenta não trava a tela nem a saída."""
-        laco = asyncio.get_running_loop()
-        resposta = laco.create_future()
-
-        def entregar(dado, erro) -> None:
-            if resposta.done():
-                return
-            if erro:
-                resposta.set_exception(erro)
-            else:
-                resposta.set_result(dado)
-
-        def trabalho() -> None:
-            dado, erro = None, None
-            try:
-                dado = item.buscar()
-            except Exception as e:  # qualquer falha da fonte vira aviso na tela
-                erro = e
-            try:
-                laco.call_soon_threadsafe(entregar, dado, erro)
-            except RuntimeError:
-                pass  # o programa já foi fechado
-
-        threading.Thread(target=trabalho, daemon=True).start()
         leitura = self.leituras[item.chave]
         try:
-            leitura.dado = await asyncio.wait_for(resposta, PRAZO)
+            leitura.dado = await em_linha_propria(item.buscar)
             leitura.estado = "ok"
         except Exception:
             leitura.estado = "falhou"

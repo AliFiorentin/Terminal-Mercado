@@ -49,13 +49,6 @@ class Ativo:
         return self.codigo.removesuffix(".SA")
 
 
-@dataclass(frozen=True)
-class Grupo:
-    titulo: str
-    indice: Ativo
-    ativos: list[Ativo]
-
-
 IBOVESPA = Ativo("^BVSP", "Ibovespa", "BRL", "{} pontos")
 IFIX = Ativo("IFIX.SA", "IFIX", "BRL", "{} pontos")
 MERCADOS = [
@@ -63,6 +56,27 @@ MERCADOS = [
     Ativo("GC=F", "Ouro", "USD", "US$ {}/onça"),
     Ativo("BTC-USD", "Bitcoin", "USD", "US$ {}"),
 ]
+
+CODIGO_B3 = r"[A-Z0-9]{4}[0-9]{1,2}"
+SECOES = {"acoes": ("Ações", IBOVESPA), "fiis": ("FIIs", IFIX)}  # seção do arquivo: título e índice
+
+
+@dataclass(frozen=True)
+class Grupo:
+    secao: str
+    ativos: list[Ativo]
+
+    @property
+    def titulo(self) -> str:
+        return SECOES[self.secao][0]
+
+    @property
+    def indice(self) -> Ativo:
+        return SECOES[self.secao][1]
+
+
+def da_b3(codigo: str, nome: str) -> Ativo:
+    return Ativo(f"{codigo}.SA", nome, "BRL", "R$ {}")
 
 
 def arquivo_de_ativos() -> Path:
@@ -80,17 +94,51 @@ def ler_grupos(arquivo: Path) -> list[Grupo]:
     except (OSError, ValueError) as erro:
         raise SystemExit(f"Não foi possível ler {arquivo}: {erro}")
     grupos = []
-    for secao, titulo, indice in (("acoes", "Ações", IBOVESPA), ("fiis", "FIIs", IFIX)):
+    for secao in SECOES:
         ativos = []
         for codigo, nome in tabela.get(secao, {}).items():
-            if not re.fullmatch(r"[A-Z0-9]{4}[0-9]{1,2}", codigo):
+            if not re.fullmatch(CODIGO_B3, codigo):
                 raise SystemExit(f"Código inválido em {arquivo}: {codigo}. Use o código da B3, como PETR4 ou HGLG11.")
-            ativos.append(Ativo(f"{codigo}.SA", str(nome), "BRL", "R$ {}"))
+            ativos.append(da_b3(codigo, str(nome)))
         if ativos:
-            grupos.append(Grupo(titulo, indice, ativos))
+            grupos.append(Grupo(secao, ativos))
     if not grupos:
         raise SystemExit(f"{arquivo} não tem nenhum ativo em [acoes] ou [fiis].")
     return grupos
+
+
+def acrescentar(codigo: str, nome: str, secao: str) -> Path:
+    """Grava o ativo na lista da pessoa. A lista de exemplo, que vai para o Git, nunca muda."""
+    exemplo = PROJETO / "ativos.toml"
+    destino = arquivo_de_ativos()
+    if destino.resolve() == exemplo.resolve():
+        destino = PROJETO / "meus_ativos.toml"
+    if destino.exists():
+        linhas = destino.read_text(encoding="utf-8").splitlines()
+    else:
+        linhas = exemplo.read_text(encoding="utf-8").splitlines()
+        while linhas and not linhas[0].startswith("["):
+            del linhas[0]
+        linhas[:0] = ["# Sua lista: código na B3 = nome (até 15 letras). Este arquivo fica fora do Git.", ""]
+    if codigo in tomllib.loads("\n".join(linhas)).get(secao, {}):
+        return destino
+
+    nova = f"{codigo} = {json.dumps(nome, ensure_ascii=False)}"
+    inicio = next((n for n, l in enumerate(linhas) if re.match(rf"\s*\[\s*{secao}\s*\]", l)), None)
+    if inicio is None:
+        linhas += ["", f"[{secao}]", nova]
+    else:
+        fim = next((n for n in range(inicio + 1, len(linhas)) if linhas[n].lstrip().startswith("[")), len(linhas))
+        while not linhas[fim - 1].strip():
+            fim -= 1
+        linhas.insert(fim, nova)
+    texto = "\n".join(linhas) + "\n"
+    if tomllib.loads(texto)[secao].get(codigo) != nome:
+        raise ValueError(f"não foi possível incluir {codigo} em {destino}")
+    provisorio = destino.with_suffix(".tmp")
+    provisorio.write_text(texto, encoding="utf-8")
+    provisorio.replace(destino)
+    return destino
 
 
 GRUPOS = ler_grupos(arquivo_de_ativos())
@@ -173,13 +221,17 @@ def focus() -> dict:
 # --- Yahoo -----------------------------------------------------------------
 
 
-def cotacao(ativo: Ativo) -> dict:
+def insistir(funcao, *args):
     for espera in (0.2, 0.5, 1):
         try:
-            return _cotacao(ativo)
+            return funcao(*args)
         except OperationalError:  # o cache do yfinance trava quando muitas buscas gravam juntas
             time.sleep(espera)
-    return _cotacao(ativo)
+    return funcao(*args)
+
+
+def cotacao(ativo: Ativo) -> dict:
+    return insistir(_cotacao, ativo)
 
 
 def _cotacao(ativo: Ativo) -> dict:
@@ -213,6 +265,50 @@ def _cotacao(ativo: Ativo) -> dict:
     }
 
 
+@dataclass(frozen=True)
+class Achado:
+    codigo: str  # código na B3, sem .SA
+    pregao: str  # nome de pregão, até 12 letras
+    secao: str
+    preco: float | None
+
+
+def procurar(texto: str) -> list[Achado]:
+    """Papéis da B3 com esse nome ou código, sem os do mercado fracionário."""
+    tabela = insistir(lambda: yf.Lookup(texto, timeout=ESPERA, raise_errors=True).get_stock(count=100))
+    achados = []
+    for simbolo, linha in tabela.iterrows():
+        if not re.fullmatch(CODIGO_B3 + r"\.SA", simbolo):
+            continue
+        nome, preco = linha.get("shortName"), linha.get("regularMarketPrice")
+        pregao = nome[:12].strip() if isinstance(nome, str) else ""
+        secao = "fiis" if pregao.startswith(("FII ", "FIAGRO ")) else "acoes"
+        valido = isinstance(preco, (int, float)) and math.isfinite(preco)
+        achados.append(Achado(simbolo.removesuffix(".SA"), pregao, secao, float(preco) if valido else None))
+    return achados
+
+
+def nome_curto(achado: Achado, longo: str) -> str:
+    """Nome de até 15 letras para a tela, a partir do nome oficial."""
+    longo = re.sub(r"^FII ", "", longo)
+    longo = re.split(r" S\.?A\b| - | fundo\b| fii\b| fiagro\b| imobili", longo, flags=re.IGNORECASE)[0].strip()
+    pregao = re.sub(r"^(FII|FIAGRO) ", "", achado.pregao).title()
+    if len(longo) > 15 and achado.secao == "fiis":
+        inteiras = longo[:16].rsplit(" ", 1)[0]  # sem partir palavra, se sobrar o bastante
+        longo = inteiras if len(inteiras) >= 8 else longo[:15]
+    return longo if 0 < len(longo) <= 15 else pregao or achado.codigo
+
+
+def nome_para_a_tela(achado: Achado) -> str:
+    papel = yf.Ticker(f"{achado.codigo}.SA")
+    try:
+        insistir(lambda: papel.history(period="1d", timeout=ESPERA))
+        longo = papel.history_metadata.get("longName") or ""
+    except Exception:  # sem o nome oficial, serve o de pregão
+        longo = ""
+    return nome_curto(achado, longo)
+
+
 # --- Lista do que a tela usa -----------------------------------------------
 
 
@@ -224,6 +320,10 @@ class Item:
     buscar: object
 
 
+def item_yahoo(ativo: Ativo, nome: str) -> Item:
+    return Item(ativo.codigo, nome, YAHOO, lambda: cotacao(ativo))
+
+
 ITENS = [
     Item("selic_meta", "Selic meta", BC, lambda: serie_sgs(432, 15)),
     Item("selic_efetiva", "Selic efetiva", BC, lambda: serie_sgs(1178, 20)),
@@ -232,9 +332,9 @@ ITENS = [
     Item("ptax", "PTAX", BC, ptax),
     Item("focus", "Focus", BC, focus),
 ] + [
-    Item(a.codigo, a.nome, YAHOO, lambda a=a: cotacao(a)) for a in [g.indice for g in GRUPOS] + MERCADOS
+    item_yahoo(a, a.nome) for a in [g.indice for g in GRUPOS] + MERCADOS
 ] + [
-    Item(a.codigo, a.curto, YAHOO, lambda a=a: cotacao(a)) for g in GRUPOS for a in g.ativos
+    item_yahoo(a, a.curto) for g in GRUPOS for a in g.ativos
 ]
 
 

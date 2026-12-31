@@ -2,7 +2,9 @@
 
 import asyncio
 import os
+import shutil
 import time
+import tomllib
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -11,7 +13,8 @@ import pytest
 from yfinance.exceptions import YFPricesMissingError
 
 # Os testes usam sempre a lista de exemplo, mesmo que exista um meus_ativos.toml.
-os.environ["MERCADO_ATIVOS"] = str(Path(__file__).with_name("ativos.toml"))
+EXEMPLO = Path(__file__).with_name("ativos.toml")
+os.environ["MERCADO_ATIVOS"] = str(EXEMPLO)
 
 import desenho
 import fontes
@@ -34,7 +37,12 @@ def exemplo(item):
 
 @pytest.fixture(autouse=True)
 def pasta(tmp_path, monkeypatch):
+    """Nenhum teste lê ou grava nos arquivos de verdade."""
     monkeypatch.setattr(fontes, "PASTA", tmp_path)
+    monkeypatch.setattr(fontes, "PROJETO", tmp_path)
+    monkeypatch.setenv("MERCADO_ATIVOS", str(tmp_path / "ativos.toml"))
+    monkeypatch.setattr(tela, "ESPERA_DIGITAR", 0)
+    shutil.copy(EXEMPLO, tmp_path)
     return tmp_path
 
 
@@ -164,7 +172,6 @@ def test_lista_propria(tmp_path, monkeypatch):
     assert [(a.codigo, a.curto) for a in grupo.ativos] == [("MXRF11.SA", "MXRF11")]
 
     monkeypatch.delenv("MERCADO_ATIVOS")
-    monkeypatch.setattr(fontes, "PROJETO", tmp_path)
     assert fontes.arquivo_de_ativos().name == "ativos.toml"
     (tmp_path / "meus_ativos.toml").touch()
     assert fontes.arquivo_de_ativos().name == "meus_ativos.toml"
@@ -220,3 +227,125 @@ def test_formatos():
     assert desenho.variacao(-0.001) == "= 0,00%"
     assert desenho.mes("2026-11-01") == "nov/2026"
     assert desenho.quando("2026-12-29T10:44:11-03:00") == "29/12/2026 10:44"
+
+
+# --- Pesquisa ----------------------------------------------------------------
+
+TAESA = fontes.Achado("TAEE11", "TAESA", "acoes", 39.11)
+VALORA = fontes.Achado("VGIR11", "FII VALREIII", "fiis", 8.1)
+PETRO = fontes.Achado("PETR4", "PETROBRAS", "acoes", 41.8)
+
+
+async def ate(piloto, condicao):
+    for _ in range(100):
+        await piloto.pause(0.02)
+        if condicao():
+            return
+    raise AssertionError("não aconteceu a tempo")
+
+
+def pesquisar(monkeypatch, achados, *teclas, grupos=None):
+    """Abre a pesquisa, digita, aperta as teclas e devolve o aplicativo já fechado."""
+    preparar(monkeypatch)
+    if grupos:
+        monkeypatch.setattr(tela, "GRUPOS", grupos)
+    monkeypatch.setattr(fontes, "procurar", achados if callable(achados) else lambda texto: achados)
+    monkeypatch.setattr(fontes, "nome_para_a_tela", lambda a: fontes.nome_curto(a, ""))
+    monkeypatch.setattr(fontes, "cotacao", lambda a: exemplo(fontes.item_yahoo(a, a.curto)))
+    visto = {}
+
+    async def roteiro(app, piloto):
+        await piloto.press("slash", "q", "r")  # letras vão para a barra, não para os atalhos
+        await ate(piloto, lambda: "Pesquisando" not in str(app.screen.query_one("#aviso").render()))
+        assert app.screen.query_one(tela.Input).value == "qr"
+        app.redesenhar()  # uma cotação que chega com a pesquisa aberta não derruba a tela
+        visto["aviso"] = str(app.screen.query_one("#aviso").render())
+        visto["opcoes"] = app.screen.query_one(tela.OptionList).option_count
+        await piloto.press(*teclas)
+        await ate(piloto, lambda: len(app.screen_stack) == 1 and not any(
+            w.group == "adicionar" and not w.is_finished for w in app.workers))
+        await ate(piloto, lambda: all(l.estado == "ok" for l in app.leituras.values()))
+        visto.update(ativo=app.ativo.curto, nome=app.ativo.nome, grupo=app.grupo.titulo,
+                     titulos=[g.titulo for g in app.grupos])
+
+    visto["texto"] = abrir((120, 36), roteiro)
+    return visto
+
+
+def test_pesquisa_adiciona_mostra_e_salva(monkeypatch, pasta):
+    antes = (pasta / "ativos.toml").read_text(encoding="utf-8")
+    v = pesquisar(monkeypatch, [TAESA, VALORA], "down", "enter")
+    assert (v["opcoes"], v["ativo"], v["grupo"]) == (2, "VGIR11", "FIIs")
+    assert "FIIs 11 de 11" in v["texto"] and "VGIR11" in v["texto"]
+    salvo = tomllib.loads((pasta / "meus_ativos.toml").read_text(encoding="utf-8"))
+    assert list(salvo["fiis"])[-1] == "VGIR11" and len(salvo["acoes"]) == 10
+    assert (pasta / "ativos.toml").read_text(encoding="utf-8") == antes  # a lista do Git não muda
+
+
+def test_pesquisa_de_quem_ja_esta_na_lista_so_seleciona(monkeypatch, pasta):
+    v = pesquisar(monkeypatch, [PETRO], "enter")
+    assert v["ativo"] == "PETR4"
+    assert not (pasta / "meus_ativos.toml").exists()
+
+
+def test_pesquisa_cria_o_grupo_que_faltava(monkeypatch):
+    so_fiis = [g for g in tela.GRUPOS if g.secao == "fiis"]
+    v = pesquisar(monkeypatch, [TAESA], "enter", grupos=so_fiis)
+    assert v["titulos"] == ["Ações", "FIIs"]
+    assert (v["ativo"], v["nome"], v["grupo"]) == ("TAEE11", "Taesa", "Ações")
+
+
+def test_pesquisa_vazia_ou_com_falha_avisa(monkeypatch, pasta):
+    assert "Nada encontrado" in pesquisar(monkeypatch, [], "enter", "escape")["aviso"]
+
+    def falha(texto):
+        raise ConnectionError
+
+    assert "não respondeu" in pesquisar(monkeypatch, falha, "escape")["aviso"]
+    assert not (pasta / "meus_ativos.toml").exists()
+
+
+def test_procurar_so_traz_papeis_da_b3(monkeypatch):
+    class Lista:
+        def __init__(self, texto, **_):
+            pass
+
+        def get_stock(self, count):
+            return pd.DataFrame({
+                "shortName": ["TAESA       UNT     N2", "TAESA       UNT     N2", "FII HGLG PAXCI", "XP Inc.", None],
+                "regularMarketPrice": [39.11, 39.0, 148.99, 17.0, float("nan")],
+            }, index=["TAEE11.SA", "TAEE11F.SA", "HGLG11.SA", "XP", "ABCD3.SA"])
+
+    monkeypatch.setattr(fontes.yf, "Lookup", Lista)
+    assert fontes.procurar("x") == [
+        TAESA,
+        fontes.Achado("HGLG11", "FII HGLG PAX", "fiis", 148.99),
+        fontes.Achado("ABCD3", "", "acoes", None),
+    ]
+
+
+@pytest.mark.parametrize("pregao, secao, longo, curto", [
+    ("PETROBRAS", "acoes", "Petróleo Brasileiro S.A. - Petrobras", "Petrobras"),
+    ("BRASIL", "acoes", "Banco do Brasil S.A.", "Banco do Brasil"),
+    ("B3", "acoes", "B3 S.A. - Brasil, Bolsa, Balcão", "B3"),
+    ("FII VALREIII", "fiis", "Valora Re III Fundo De Investimento Imobiliario", "Valora Re III"),
+    ("FII VINCI SC", "fiis", "Vinci Shopping Centers Fundo Investimento Imobiliario - Fii", "Vinci Shopping"),
+    ("FII KINEA HF", "fiis", "Kinea Hedge Fund Fundo De Investimento Imobiliario", "Kinea Hedge"),
+    ("FII KINEA RI", "fiis", "Kinea Rendimentos Imobiliários Fundo de Investimento", "Kinea Rendiment"),
+    ("FII KINEA RI", "fiis", "", "Kinea Ri"),
+    ("", "acoes", "", "ABCD3"),
+])
+def test_nome_curto(pregao, secao, longo, curto):
+    assert fontes.nome_curto(fontes.Achado("ABCD3", pregao, secao, None), longo) == curto
+
+
+def test_acrescentar_preserva_o_arquivo_da_pessoa(pasta, monkeypatch):
+    lista = pasta / "minha.toml"
+    lista.write_text('# minha lista\n[acoes]  # comentário\nPETR4 = "Petrobras"\n\n# fim\n', encoding="utf-8")
+    monkeypatch.setenv("MERCADO_ATIVOS", str(lista))
+    for _ in range(2):  # repetir não duplica
+        fontes.acrescentar("TAEE11", 'Taesa "T"', "acoes")
+        fontes.acrescentar("VGIR11", "Valora", "fiis")
+    assert lista.read_text(encoding="utf-8") == (
+        '# minha lista\n[acoes]  # comentário\nPETR4 = "Petrobras"\n\n# fim\nTAEE11 = "Taesa \\"T\\""\n'
+        '\n[fiis]\nVGIR11 = "Valora"\n')

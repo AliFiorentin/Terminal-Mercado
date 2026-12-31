@@ -1,33 +1,89 @@
 # Terminal de mercado
 
-Tela única, no terminal, com ações e FIIs da B3, Ibovespa, IFIX, petróleo Brent, ouro, bitcoin e o painel do Brasil (Selic, IPCA, dólar e Focus).
-Só mostra dados: não recomenda compra ou venda e não envia ordens. Não precisa de cadastro nem de chave de acesso.
+Ações e FIIs da B3 no terminal, com Ibovespa, IFIX, petróleo, ouro, bitcoin e o painel do Brasil: Selic, IPCA, dólar e Focus.
+Não precisa de cadastro nem de chave de acesso.
 
-## Como abrir
+![Tela com ações](imagens/acoes.png)
 
-Precisa do [uv](https://docs.astral.sh/uv/), que baixa o Python e as bibliotecas sozinho.
+> Só mostra dados: não recomenda compra ou venda e não envia ordens.
 
-    git clone https://github.com/AliFiorentin/Terminal-Mercado.git
-    cd Terminal-Mercado
-    uv run tela.py
+## Instalação
 
-No macOS e no Linux com zsh, dá para abrir de qualquer pasta com um atalho para o arquivo `mercado`:
+**1. Instale o [uv](https://docs.astral.sh/uv/).** Ele baixa o Python e as bibliotecas sozinho.
 
-    ln -s "$PWD/mercado" /usr/local/bin/mercado
+No macOS ou no Linux:
+
+```bash
+curl -LsSf https://astral.sh/uv/install.sh | sh
+```
+
+No Windows, no PowerShell:
+
+```powershell
+powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
+```
+
+**2. Baixe o projeto.** Precisa do [Git](https://git-scm.com/downloads).
+
+```bash
+git clone https://github.com/AliFiorentin/Terminal-Mercado.git
+cd Terminal-Mercado
+```
+
+**3. Abra.** A primeira vez demora mais, porque baixa as bibliotecas.
+
+```bash
+uv run tela.py
+```
+
+A janela precisa ter pelo menos 80 x 24 caracteres. Testado no macOS.
+
+### Abrir de qualquer pasta (opcional)
+
+No macOS, ou no Linux com zsh, crie um atalho a partir da pasta do projeto:
+
+```bash
+mkdir -p ~/.local/bin && ln -s "$PWD/mercado" ~/.local/bin/mercado
+```
+
+Depois é só digitar `mercado`. Se o comando não for encontrado, inclua `~/.local/bin` no seu `PATH`.
+
+### Atualizar
+
+```bash
+git pull
+```
+
+## Como usar
 
 | Tecla | O que faz |
 |---|---|
-| setas | trocam o ativo |
+| setas | trocam o ativo e o gráfico |
 | `tab` | alterna entre ações e FIIs |
-| `r` | atualiza |
+| `/` ou `a` | pesquisa um ativo para adicionar |
+| `r` | atualiza os dados |
 | `q` | sai |
 
-Tamanho mínimo da janela: 80 x 24.
+### Ver os FIIs
 
-## Escolher os ativos
+Aperte `tab`. O índice do topo muda de Ibovespa para IFIX.
 
-A lista que vem pronta está em `ativos.toml`. São exemplos conhecidos, não uma recomendação.
-Para usar a sua, copie o arquivo para `meus_ativos.toml` e edite. Ele fica fora do Git.
+![Tela com FIIs](imagens/fiis.png)
+
+### Pesquisar e adicionar um ativo
+
+1. Aperte `/` e digite o nome ou o código, como `itaú`, `logística` ou `HGLG11`.
+2. Escolha com as setas e aperte `enter`. Para desistir, `esc`.
+
+![Pesquisa de ativos](imagens/pesquisa.png)
+
+O ativo entra na tela na hora e fica salvo em `meus_ativos.toml`, na pasta do projeto.
+
+![Ativo adicionado](imagens/adicionado.png)
+
+### Remover, renomear ou mudar a ordem
+
+Edite o `meus_ativos.toml` e abra o terminal de novo. A ordem das linhas é a ordem na tela.
 
 ```toml
 [acoes]
@@ -37,10 +93,12 @@ PETR4 = "Petrobras"
 HGLG11 = "Pátria Log"
 ```
 
-Use o código da B3, sem `.SA`, e um nome de até 15 letras. Pode deixar só `[acoes]` ou só `[fiis]`.
-Units e ETFs, como `TAEE11` e `BOVA11`, também funcionam. Listas longas fazem mais pedidos ao Yahoo, que pode recusar alguns.
+- Use o código da B3, sem `.SA`, e um nome de até 15 letras.
+- O arquivo é criado quando você adiciona o primeiro ativo. Também dá para copiar o `ativos.toml`, que é a lista de exemplo e não é uma recomendação.
+- Ele fica fora do Git: a sua lista não é enviada a lugar nenhum.
+- Units, ETFs e fundos de infraestrutura, como `TAEE11`, `BOVA11` e `KDIF11`, entram em `[acoes]`.
 
-## Dados
+## De onde vêm os dados
 
 | Na tela | Fonte | Código |
 |---|---|---|
@@ -51,23 +109,30 @@ Units e ETFs, como `TAEE11` e `BOVA11`, também funcionam. Listas longas fazem m
 | Dólar PTAX, venda (R$) | Banco Central, PTAX | CotacaoDolarPeriodo |
 | Focus do ano que vem (mediana) | Banco Central, Expectativas | ExpectativasMercadoAnuais |
 | Ibovespa, IFIX, Brent, ouro e bitcoin | Yahoo Finance | `^BVSP`, `IFIX.SA`, `BZ=F`, `GC=F`, `BTC-USD` |
-| Ações e FIIs | Yahoo Finance | código da B3 com `.SA` |
+| Ações, FIIs e pesquisa | Yahoo Finance | código da B3 com `.SA` |
 
-- As cotações do Yahoo chegam com atraso (cerca de 15 minutos na B3). A tela mostra a hora de cada uma, em Brasília.
+- As cotações do Yahoo chegam com atraso, de cerca de 15 minutos na B3. A tela mostra a hora de cada uma, em Brasília.
 - A variação do dia compara o preço com o fechamento anterior informado pelo Yahoo.
 - O gráfico grande usa fechamentos sem ajuste por dividendos ou rendimentos.
 - As cotações são consultadas a cada 2 minutos; o Banco Central, a cada 30.
-- Se uma fonte não responde em 20 segundos, a tela avisa e mostra o último dado guardado como "antigo". Sem dado guardado, mostra "sem dado".
+
+## Se algo não aparecer
+
+| Na tela | O que significa |
+|---|---|
+| `antigo` | a fonte não respondeu em 20 segundos; é o último dado guardado |
+| `sem dado` | a fonte não respondeu e não há nada guardado, ou o código não existe no Yahoo |
+| "Aumente a janela" | a janela tem menos de 80 x 24 caracteres |
+
+Listas longas fazem mais pedidos ao Yahoo, que pode recusar alguns. Aperte `r` depois de um tempo.
 
 O último dado de cada fonte fica na pasta de dados do usuário (no macOS, `~/Library/Application Support/Terminal-Mercado/dados`).
-
-| Variável | Para quê |
-|---|---|
-| `MERCADO_ATIVOS` | usar outro arquivo de ativos |
-| `MERCADO_DADOS` | guardar os dados em outra pasta |
+Duas variáveis de ambiente mudam os caminhos: `MERCADO_ATIVOS` (arquivo da lista) e `MERCADO_DADOS` (pasta dos dados guardados).
 
 ## Testes
 
-    uv run pytest
+```bash
+uv run pytest
+```
 
-Não usam a internet.
+Não usam a internet nem mexem na sua lista.
