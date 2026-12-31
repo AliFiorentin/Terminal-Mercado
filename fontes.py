@@ -243,11 +243,18 @@ def _cotacao(ativo: Ativo) -> dict:
     if resumo.get("currency") != ativo.moeda:
         raise SemDado(f"{ativo.codigo} veio em {resumo.get('currency')}")
     preco = numero(resumo["regularMarketPrice"])
-    anterior = numero(resumo["chartPreviousClose"])
-    if preco <= 0 or anterior <= 0 or historico.empty:
+    momento = resumo["regularMarketTime"]
+    anterior = resumo.get("chartPreviousClose")
+    if anterior is None and ativo.codigo.endswith(".SA"):
+        # Papel da B3 sem negócios no dia vem sem esse campo: vale o último fechamento antes da cotação.
+        antes = historico[[d.date() < momento.date() for d in historico.index]]
+        anterior = None if antes.empty else antes.iloc[-1]
+    if anterior is None or historico.empty:
+        raise SemDado(f"{ativo.codigo} sem histórico")
+    anterior = numero(anterior)
+    if preco <= 0 or anterior <= 0:
         raise SemDado(f"{ativo.codigo} sem preço")
     maxima, minima = resumo.get("regularMarketDayHigh"), resumo.get("regularMarketDayLow")
-    momento = resumo["regularMarketTime"]
     dias = [d.date().isoformat() for d in historico.index]
     fechamentos = [numero(v) for v in historico]
     if dias[-1] == momento.date().isoformat():

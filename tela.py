@@ -2,6 +2,7 @@
 
 import asyncio
 import threading
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -20,6 +21,7 @@ from desenho import br, linha, mes, mini, quando, variacao
 from fontes import BC, GRUPOS, INDICES, ITENS, SECOES, YAHOO, Achado, Ativo, Grupo
 
 PRAZO = 20  # segundos até declarar que a fonte não respondeu
+JUNTOS = 10  # pedidos ao Yahoo ao mesmo tempo; com muitos de uma vez, ele recusa alguns
 INTERVALO = {YAHOO: 120, BC: 1800}
 LARGURA_MINIMA, ALTURA_MINIMA = 80, 24
 ESPERA_DIGITAR = 0.4  # segundos sem digitar até pesquisar
@@ -161,20 +163,12 @@ class Lista(Painel):
         resto = largura - 37 - (7 if com_codigo else 0) - (18 if com_data else 0)
         return com_codigo, com_data, max(resto, 1)
 
-    def trecho(self) -> tuple[int, int]:
-        """Primeiro e último ativo à vista. Se a lista não cabe inteira, acompanha o escolhido."""
-        total, altura = len(self.app.grupo.ativos), self.content_size.height
-        inicio = max(0, min(self.app.escolhida - altura // 2, total - altura))
-        return inicio, min(inicio + altura, total)
-
     def atualizar(self) -> None:
         grupo = self.app.grupo
         pregoes = f"{min(self.colunas()[2], 60)} pregões"
         onde = f"{grupo.titulo} {self.app.escolhida + 1} de {len(grupo.ativos)}"
-        inicio, fim = self.trecho()
-        fora = [f"{seta} mais {n}" for seta, n in (("↑", inicio), ("↓", len(grupo.ativos) - fim)) if n]
-        if fora:
-            onde = f"{onde} · {' '.join(fora)}"
+        if self.app.paginas > 1:
+            onde = f"{onde} · página {self.app.pagina + 1} de {self.app.paginas}"
         self.titulo = cabe(
             self.content_size.width - 4, f"{onde} · gráfico: últimos {pregoes}", f"{onde} · {pregoes}", onde
         )
@@ -183,9 +177,10 @@ class Lista(Painel):
     def render(self) -> Text:
         com_codigo, com_data, espaco = self.colunas()
         largura = self.content_size.width
-        inicio, fim = self.trecho()
+        inicio = self.app.pagina * self.app.por_pagina
         filas = []
-        for n, (ativo, l) in list(enumerate(zip(self.app.grupo.ativos, self.leituras())))[inicio:fim]:
+        for n, ativo in enumerate(self.app.a_vista(), start=inicio):
+            l = self.app.leituras[ativo.codigo]
             fila = Text()
             if com_codigo:
                 fila.append(f"{ativo.curto:<7}", style=AMBAR)
@@ -349,17 +344,21 @@ class Situacao(Static):
 
     def render(self) -> Text:
         largura = self.content_size.width
-        larga = largura >= 104
-        partes = ["↑ ↓ trocar ativo" if larga else "↑↓ ativo", "/ pesquisar", "p alerta", "r atualizar", "q sair"]
-        if len(self.app.grupos) > 1:
-            outro = "FIIs" if self.app.grupo.secao == "acoes" else "ações"
-            partes.insert(1, "tab ações/FIIs" if larga else f"tab {outro}")
-        teclas = ("   " if larga else "  ").join(partes)
+        hora = self.app.ultima_consulta
+        longo = f"Última consulta: {hora:%H:%M}" if hora else "Buscando dados…"
+        curto = f"Consulta: {hora:%H:%M}" if hora else longo
+        com_paginas, com_grupos = self.app.paginas > 1, len(self.app.grupos) > 1
+        outro = "FIIs" if self.app.grupo.secao == "acoes" else "ações"
+        fim = ["/ pesquisar", "p alerta", "r atualizar", "q sair"]
+        longas = ["↑ ↓ trocar ativo", *["← → página"] * com_paginas, *["tab ações/FIIs"] * com_grupos, *fim]
+        curtas = ["↑↓ ativo", *["←→ página"] * com_paginas, *[f"tab {outro}"] * com_grupos, *fim]
+        # Do texto mais completo ao mais curto; no aperto, "r atualizar" fica só no README.
+        opcoes = [("   ".join(longas), longo), ("  ".join(curtas), curto),
+                  ("  ".join(t for t in curtas if t != "r atualizar"), curto)]
+        teclas, texto = next((o for o in opcoes if len(o[0]) + len(o[1]) < largura), opcoes[-1])
         avisos = [self.aviso(f) for f in (YAHOO, BC)]
         avisos = [a for a in avisos if a]
         if not avisos:
-            hora = self.app.ultima_consulta
-            texto = f"{'Última consulta' if larga else 'Consulta'}: {hora:%H:%M}" if hora else "Buscando dados…"
             return pontas(Text(teclas, style=CINZA), Text(texto, style=CINZA), largura)
         if len(avisos) == 1:
             curto, longo = avisos[0]
@@ -542,8 +541,10 @@ class Terminal(App):
     TITLE = "Terminal de mercado"
     ENABLE_COMMAND_PALETTE = False
     BINDINGS = [
-        Binding("up,left", "mover(-1)", "Anterior", priority=True),
-        Binding("down,right", "mover(1)", "Próxima", priority=True),
+        Binding("up", "mover(-1)", "Anterior", priority=True),
+        Binding("down", "mover(1)", "Próximo", priority=True),
+        Binding("left,pageup", "virar(-1)", "Página anterior", priority=True),
+        Binding("right,pagedown", "virar(1)", "Próxima página", priority=True),
         Binding("tab", "trocar_grupo", "Ações/FIIs", priority=True),
         Binding("slash,a", "pesquisar", "Pesquisar"),
         Binding("p", "alertar", "Alerta de preço"),
@@ -586,6 +587,7 @@ class Terminal(App):
         self.aba = 0
         self.posicao = {secao: 0 for secao in SECOES}  # ativo escolhido em cada grupo
         self.linhas_da_lista = 7
+        self.vagas = asyncio.Semaphore(JUNTOS)
         self.leituras = {i.chave: Leitura(fontes.ler_guardado(i.chave)) for i in self.itens}
         self.alertas = alertas.carregar()
         for codigo in {a.codigo for a in self.alertas} - set(self.leituras):
@@ -607,6 +609,22 @@ class Terminal(App):
     @property
     def ativo(self) -> Ativo:
         return self.grupo.ativos[self.escolhida]
+
+    @property
+    def por_pagina(self) -> int:
+        return min(max(len(g.ativos) for g in self.grupos), self.linhas_da_lista)
+
+    @property
+    def pagina(self) -> int:
+        return self.escolhida // self.por_pagina
+
+    @property
+    def paginas(self) -> int:
+        return -(-len(self.grupo.ativos) // self.por_pagina)
+
+    def a_vista(self) -> list[Ativo]:
+        inicio = self.pagina * self.por_pagina
+        return self.grupo.ativos[inicio:inicio + self.por_pagina]
 
     def compose(self) -> ComposeResult:
         with Vertical(id="tudo"):
@@ -636,9 +654,8 @@ class Terminal(App):
 
     def redesenhar(self) -> None:
         principal = self.screen_stack[0]  # com a pesquisa aberta, a tela da frente é outra
-        maior = max(len(g.ativos) for g in self.grupos)
         for lista in principal.query(Lista):
-            lista.styles.height = min(maior, self.linhas_da_lista) + 2
+            lista.styles.height = self.por_pagina + 2
         for painel in principal.query(Painel):
             painel.atualizar()
         for situacao in principal.query(Situacao):
@@ -648,13 +665,19 @@ class Terminal(App):
         self.posicao[self.grupo.secao] = (self.escolhida + passo) % len(self.grupo.ativos)
         self.redesenhar()
 
+    def action_virar(self, passo: int) -> None:
+        """Vai para o primeiro ativo da outra página; depois da última, volta à primeira."""
+        if self.paginas > 1:
+            self.posicao[self.grupo.secao] = (self.pagina + passo) % self.paginas * self.por_pagina
+            self.redesenhar()
+
     def action_trocar_grupo(self) -> None:
         self.aba = (self.aba + 1) % len(self.grupos)
         self.redesenhar()
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
         # Setas e tab têm prioridade sobre tudo; com a pesquisa aberta, elas são da pesquisa.
-        return action not in ("mover", "trocar_grupo") or len(self.screen_stack) == 1
+        return action not in ("mover", "virar", "trocar_grupo") or len(self.screen_stack) == 1
 
     def action_pesquisar(self) -> None:
         self.push_screen(Pesquisa({a.curto for g in self.grupos for a in g.ativos}), self.escolheu)
@@ -762,14 +785,16 @@ class Terminal(App):
             self.consultar(fonte)
 
     def consultar(self, fonte: str) -> None:
-        for item in self.itens:
+        primeiro = {a.codigo for a in [*INDICES, *self.a_vista()]}  # o que está na tela vem antes
+        for item in sorted(self.itens, key=lambda i: i.chave not in primeiro):
             if item.fonte == fonte:
                 self.run_worker(self.buscar(item), group=item.chave, exclusive=True)
 
     async def buscar(self, item: fontes.Item) -> None:
         leitura = self.leituras[item.chave]
         try:
-            leitura.dado = await em_linha_propria(item.buscar)
+            async with self.vagas if item.fonte == YAHOO else nullcontext():
+                leitura.dado = await em_linha_propria(item.buscar)
             leitura.estado = "ok"
         except Exception:
             leitura.estado = "falhou"

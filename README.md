@@ -58,7 +58,8 @@ git pull
 
 | Tecla | O que faz |
 |---|---|
-| setas | trocam o ativo e o gráfico |
+| `↑` `↓` | trocam o ativo e o gráfico |
+| `←` `→` ou Page Up/Page Down | trocam de página, quando a lista tem mais de uma |
 | `tab` | alterna entre ações e FIIs |
 | `/` ou `a` | pesquisa um ativo para adicionar |
 | `p` | cria um alerta de preço para o ativo escolhido |
@@ -67,10 +68,14 @@ git pull
 
 No topo ficam sempre Ibovespa, IFIX, petróleo, ouro e bitcoin; à direita, os números do Brasil.
 
-### Percorrer a lista
+### Listas grandes: páginas
 
-A lista cresce com a altura da janela. Quando nem todos os ativos cabem, o título avisa quantos ficaram de fora, como em `Ações 1 de 8 · ↓ mais 1`.
-Desça com as setas para chegar até eles ou aumente a janela.
+A lista cresce com a altura da janela. Quando nem todos os ativos cabem, ela se divide em páginas e o título mostra em qual você está, como em `Ações 17 de 34 · página 2 de 3`.
+Use `←` e `→` para trocar de página. As setas `↑` e `↓` também passam de uma página para a outra.
+
+![Lista dividida em páginas](imagens/paginas.png)
+
+Ações e FIIs têm páginas separadas. Os ativos da página aberta são consultados primeiro, e os alertas valem para todas.
 
 ### Ver os FIIs
 
@@ -149,10 +154,10 @@ HGLG11 = "Pátria Log"
 |---|---|
 | `antigo` | a fonte não respondeu em 20 segundos; é o último dado guardado |
 | `sem dado` | a fonte não respondeu e não há nada guardado, ou o código não existe no Yahoo |
-| `↓ mais 3` no título da lista | há mais 3 ativos abaixo; desça com as setas ou aumente a janela |
+| `página 1 de 3` no título da lista | há mais ativos nas outras páginas; use `←` e `→` |
 | "Aumente a janela" | a janela tem menos de 80 x 24 caracteres |
 
-Listas longas fazem mais pedidos ao Yahoo, que pode recusar alguns. Aperte `r` depois de um tempo.
+Listas longas demoram mais, porque o terminal faz no máximo 10 pedidos por vez ao Yahoo. Se algum ativo falhar, aperte `r` depois de um tempo.
 
 O último dado de cada fonte e os alertas ficam na pasta de dados do usuário (no macOS, `~/Library/Application Support/Terminal-Mercado/dados`).
 Duas variáveis de ambiente mudam os caminhos: `MERCADO_ATIVOS` (arquivo da lista) e `MERCADO_DADOS` (pasta dos dados guardados).
