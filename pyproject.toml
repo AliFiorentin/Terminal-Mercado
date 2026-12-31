@@ -1,7 +1,7 @@
 [project]
 name = "terminal-mercado"
 version = "0.1.0"
-description = "Terminal de mercado do Brasil: ações, FIIs, juros, inflação, dólar e Focus."
+description = "Terminal de mercado do Brasil: ações, FIIs, juros, CDI, inflação, dólar e Focus."
 requires-python = ">=3.12"
 dependencies = [
     "python-bcb==0.5.1",
@@ -11,11 +11,5 @@ dependencies = [
     "peewee>=3",
 ]
 
-[dependency-groups]
-dev = ["pytest>=8"]
-
 [tool.uv]
 package = false
-
-[tool.pytest.ini_options]
-addopts = "-p no:cacheprovider"

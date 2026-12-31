@@ -1,6 +1,6 @@
 # Terminal de mercado
 
-Ações e FIIs da B3 no terminal, com Ibovespa, IFIX, petróleo, ouro, bitcoin e o painel do Brasil: Selic, IPCA, dólar e Focus.
+Ações e FIIs da B3 no terminal, com Ibovespa, IFIX, petróleo, ouro, bitcoin e o painel do Brasil: Selic, CDI, IPCA, dólar e Focus.
 Não precisa de cadastro nem de chave de acesso.
 
 ![Tela com ações](imagens/acoes.png)
@@ -67,7 +67,7 @@ git pull
 
 ### Ver os FIIs
 
-Aperte `tab`. O índice do topo muda de Ibovespa para IFIX.
+Aperte `tab` para ir das ações aos FIIs e voltar.
 
 ![Tela com FIIs](imagens/fiis.png)
 
@@ -123,6 +123,7 @@ HGLG11 = "Pátria Log"
 |---|---|---|
 | Selic meta (% ao ano) | Banco Central, SGS | 432 |
 | Selic efetiva (% ao ano) | Banco Central, SGS | 1178 |
+| CDI (% ao ano) | Banco Central, SGS | 4389 |
 | IPCA do mês (%) | Banco Central, SGS | 433 |
 | IPCA em 12 meses (%) | Banco Central, SGS | 13522 |
 | Dólar PTAX, venda (R$) | Banco Central, PTAX | CotacaoDolarPeriodo |
@@ -147,14 +148,6 @@ Listas longas fazem mais pedidos ao Yahoo, que pode recusar alguns. Aperte `r` d
 
 O último dado de cada fonte e os alertas ficam na pasta de dados do usuário (no macOS, `~/Library/Application Support/Terminal-Mercado/dados`).
 Duas variáveis de ambiente mudam os caminhos: `MERCADO_ATIVOS` (arquivo da lista) e `MERCADO_DADOS` (pasta dos dados guardados).
-
-## Testes
-
-```bash
-uv run pytest
-```
-
-O `test_tela.py` confere sozinho se a tela, a pesquisa e os alertas funcionam. Só interessa a quem for mudar o código: não usa a internet nem mexe na sua lista.
 
 ## Licença
 

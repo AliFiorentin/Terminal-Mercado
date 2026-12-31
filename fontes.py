@@ -49,16 +49,16 @@ class Ativo:
         return self.codigo.removesuffix(".SA")
 
 
-IBOVESPA = Ativo("^BVSP", "Ibovespa", "BRL", "{} pontos")
-IFIX = Ativo("IFIX.SA", "IFIX", "BRL", "{} pontos")
-MERCADOS = [
+INDICES = [
+    Ativo("^BVSP", "Ibovespa", "BRL", "{} pontos"),
+    Ativo("IFIX.SA", "IFIX", "BRL", "{} pontos"),
     Ativo("BZ=F", "Petróleo Brent", "USD", "US$ {}/barril"),
     Ativo("GC=F", "Ouro", "USD", "US$ {}/onça"),
     Ativo("BTC-USD", "Bitcoin", "USD", "US$ {}"),
 ]
 
 CODIGO_B3 = r"[A-Z0-9]{4}[0-9]{1,2}"
-SECOES = {"acoes": ("Ações", IBOVESPA), "fiis": ("FIIs", IFIX)}  # seção do arquivo: título e índice
+SECOES = {"acoes": "Ações", "fiis": "FIIs"}  # seção do arquivo e título na tela
 
 
 @dataclass(frozen=True)
@@ -68,11 +68,7 @@ class Grupo:
 
     @property
     def titulo(self) -> str:
-        return SECOES[self.secao][0]
-
-    @property
-    def indice(self) -> Ativo:
-        return SECOES[self.secao][1]
+        return SECOES[self.secao]
 
 
 def da_b3(codigo: str, nome: str) -> Ativo:
@@ -330,12 +326,13 @@ def item_yahoo(ativo: Ativo, nome: str) -> Item:
 ITENS = [
     Item("selic_meta", "Selic meta", BC, lambda: serie_sgs(432, 15)),
     Item("selic_efetiva", "Selic efetiva", BC, lambda: serie_sgs(1178, 20)),
+    Item("cdi", "CDI", BC, lambda: serie_sgs(4389, 20)),
     Item("ipca_mes", "IPCA do mês", BC, lambda: serie_sgs(433, 150)),
     Item("ipca_12m", "IPCA 12 meses", BC, lambda: serie_sgs(13522, 150)),
     Item("ptax", "PTAX", BC, ptax),
     Item("focus", "Focus", BC, focus),
 ] + [
-    item_yahoo(a, a.nome) for a in [g.indice for g in GRUPOS] + MERCADOS
+    item_yahoo(a, a.nome) for a in INDICES
 ] + [
     item_yahoo(a, a.curto) for g in GRUPOS for a in g.ativos
 ]

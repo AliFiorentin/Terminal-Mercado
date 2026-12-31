@@ -17,7 +17,7 @@ import alertas
 import fontes
 from alertas import ATINGIDO, VENCIDO, Alerta
 from desenho import br, linha, mes, mini, quando, variacao
-from fontes import BC, GRUPOS, ITENS, MERCADOS, SECOES, YAHOO, Achado, Ativo, Grupo
+from fontes import BC, GRUPOS, INDICES, ITENS, SECOES, YAHOO, Achado, Ativo, Grupo
 
 PRAZO = 20  # segundos até declarar que a fonte não respondeu
 INTERVALO = {YAHOO: 120, BC: 1800}
@@ -120,27 +120,26 @@ class Painel(Static):
 class Faixa(Painel):
     titulo = "Índices e mercados"
 
-    def ativos(self) -> list[Ativo]:
-        return [self.app.grupo.indice, *MERCADOS]
-
     def leituras(self) -> list[Leitura]:
-        return [self.app.leituras[a.codigo] for a in self.ativos()]
+        return [self.app.leituras[a.codigo] for a in INDICES]
 
     def render(self) -> Text:
-        coluna = self.content_size.width // len(self.ativos())
+        coluna = self.content_size.width // len(INDICES)
         filas = [Text(), Text(), Text()]
-        for ativo, l in zip(self.ativos(), self.leituras()):
+        for ativo, l in zip(INDICES, self.leituras()):
             marca = " antigo" if l.antigo else ""
             nome = Text(cabe(coluna - 1 - len(marca), ativo.nome, ativo.nome.split()[-1]), style=f"bold {AMBAR}")
             nome.append(marca, style=AMARELO)
             if l.dado:
                 d = l.dado
-                valor = Text(ativo.unidade.format(br(d["valor"])), style=f"bold {BRANCO}")
+                curta = ativo.unidade[:ativo.unidade.index("}") + 1]  # sem "pontos", "/barril" ou "/onça"
+                preco = br(d["valor"])
+                valor = Text(cabe(coluna - 1, ativo.unidade.format(preco), curta.format(preco)), style=f"bold {BRANCO}")
                 data = quando(d["data"])
                 var = variacao(d["variacao"])
                 if len(f"{var} {data}") > coluna - 1:
                     var = var[2:]
-                    data = f"{data[:5]}{data[10:]}"
+                    data = cabe(coluna - 2 - len(var), f"{data[:5]}{data[10:]}", data[:5])
                 detalhe = Text.assemble((var, cor(d["variacao"])), " ", (data, CINZA))
             else:
                 valor, detalhe = Text(l.vazio, style=AMARELO), Text()
@@ -272,7 +271,8 @@ class Brasil(Painel):
 
     def render(self) -> Text:
         largura, altura = self.content_size
-        folga = altura >= 22  # sobra linha para separar os grupos
+        folga = altura >= 24  # sobra linha para separar os grupos
+        apertado = altura < 18  # Selic efetiva e CDI dividem a linha da data; o Focus também encolhe
         filas: list[Text] = []
 
         def par(nome: str, valor: Text) -> None:
@@ -286,25 +286,44 @@ class Brasil(Painel):
             else:
                 filas.append(Text(" não respondeu" if l.estado == "falhou" else "", style=AMARELO))
 
-        def simples(chave: str, nome: str, valor, texto) -> None:
+        def simples(chave: str, nome: str, valor, texto, com_data: bool = True) -> None:
             l = self.app.leituras[chave]
             v = Text(valor(l.dado["valor"]), style=f"bold {BRANCO}") if l.dado else Text(l.vazio, style=AMARELO)
             par(nome, v)
+            if not com_data:
+                return
             data(l, *((texto(l.dado["data"]), quando(l.dado["data"])) if l.dado else ("", "")))
             if folga:
                 filas.append(Text())
 
         simples("selic_meta", "Selic meta", lambda v: f"{br(v)}% ao ano", lambda d: f"em vigor em {quando(d)}")
-        simples("selic_efetiva", "Selic efetiva", lambda v: f"{br(v)}% ao ano", lambda d: f"do dia {quando(d)}")
+        simples("selic_efetiva", "Selic efetiva", lambda v: f"{br(v)}% ao ano", lambda d: f"do dia {quando(d)}",
+                com_data=not apertado)
+        efetiva, cdi = self.app.leituras["selic_efetiva"], self.app.leituras["cdi"]
+        iguais = efetiva.estado == cdi.estado and (efetiva.dado or {}).get("data") == (cdi.dado or {}).get("data")
+        simples("cdi", "CDI", lambda v: f"{br(v)}% ao ano", lambda d: f"do dia {quando(d)}",
+                com_data=not apertado or iguais)
+        if apertado and not iguais:
+            partes = [
+                (f"{'antigo ' if x.antigo else ''}{quando(x.dado['data'])[:5]}" if x.dado else x.vazio.rstrip("…"),
+                 CINZA if x.estado == "ok" else AMARELO)
+                for x in (efetiva, cdi)
+            ]
+            filas.append(Text.assemble(" ", partes[0], (" · ", CINZA), partes[1]))
         simples("ipca_mes", "IPCA do mês", lambda v: f"{br(v)}%", lambda d: f"de {mes(d)}")
         simples("ipca_12m", "IPCA em 12 meses", lambda v: f"{br(v)}%", lambda d: f"até {mes(d)}")
         simples("ptax", "Dólar PTAX venda", lambda v: f"R$ {br(v, 4)}", quando)
 
         l = self.app.leituras["focus"]
         ano = l.dado["ano"] if l.dado else fontes.hoje().year + 1
-        filas.append(Text(f"Focus para {ano}", style=f"bold {AMBAR}"))
         dia = quando(l.dado["data"]) if l.dado else ""
-        data(l, f"mediana, {dia}", dia)
+        if apertado:
+            texto = (f"antigo {dia}" if l.antigo else dia) or ("não respondeu" if l.estado == "falhou" else "")
+            filas.append(pontas(Text(f"Focus {ano}", style=f"bold {AMBAR}"),
+                                Text(texto, style=CINZA if l.estado == "ok" else AMARELO), largura))
+        else:
+            filas.append(Text(f"Focus para {ano}", style=f"bold {AMBAR}"))
+            data(l, f"mediana, {dia}", dia)
         formatos = {
             "Selic": ("Selic", lambda v: f"{br(v)}% ao ano"),
             "IPCA": ("IPCA no ano", lambda v: f"{br(v)}%"),
@@ -397,7 +416,7 @@ class Pesquisa(ModalScreen[Achado | None]):
             preco = f"R$ {br(a.preco)}" if a.preco is not None else ""
             nota = "já na lista" if a.codigo in self.na_lista else ""
             lista.add_option(Option(Text.assemble(
-                (f"{a.codigo:<8}", AMBAR), (f"{a.pregao:<14}", BRANCO), (f"{SECOES[a.secao][0]:<7}", CINZA),
+                (f"{a.codigo:<8}", AMBAR), (f"{a.pregao:<14}", BRANCO), (f"{SECOES[a.secao]:<7}", CINZA),
                 (f"{preco:>12}", BRANCO), (f"  {nota}", CINZA))))
         lista.display = bool(achados)
         lista.highlighted = 0 if achados else None
@@ -658,7 +677,6 @@ class Terminal(App):
             grupo = Grupo(achado.secao, [])
             self.grupos.append(grupo)
             self.grupos.sort(key=lambda g: list(SECOES).index(g.secao))
-            self.incluir_item(fontes.item_yahoo(grupo.indice, grupo.indice.nome))
         ativo = fontes.da_b3(achado.codigo, nome)
         grupo.ativos.append(ativo)
         self.incluir_item(fontes.item_yahoo(ativo, ativo.curto))

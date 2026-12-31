@@ -5,3 +5,6 @@ __pycache__/
 
 # Lista de ativos de cada pessoa
 meus_ativos.toml
+
+# Teste automático: fica só no computador de quem desenvolve
+test_tela.py
