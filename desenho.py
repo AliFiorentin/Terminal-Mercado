@@ -1,0 +1,57 @@
+"""Números em formato brasileiro e gráficos feitos com caracteres."""
+
+from datetime import date, datetime
+
+MESES = "jan fev mar abr mai jun jul ago set out nov dez".split()
+BLOCOS = "▁▂▃▄▅▆▇█"
+
+
+def br(valor: float, casas: int = 2) -> str:
+    return f"{valor:,.{casas}f}".translate(str.maketrans(",.", ".,"))
+
+
+def variacao(valor: float) -> str:
+    texto = br(abs(valor))
+    if texto == "0,00":
+        return "= 0,00%"
+    return f"▲ +{texto}%" if valor > 0 else f"▼ -{texto}%"
+
+
+def quando(data: str) -> str:
+    """'2026-12-29T10:44:00' vira '29/12/2026 10:44'; sem hora, só o dia."""
+    momento = datetime.fromisoformat(data)
+    return momento.strftime("%d/%m/%Y %H:%M" if "T" in data else "%d/%m/%Y")
+
+
+def mes(data: str) -> str:
+    d = date.fromisoformat(data)
+    return f"{MESES[d.month - 1]}/{d.year}"
+
+
+def mini(valores: list[float], largura: int) -> str:
+    """Uma coluna por pregão, só com os mais recentes que couberem."""
+    v = valores[-largura:]
+    menor, maior = min(v), max(v)
+    if menor == maior:
+        return BLOCOS[3] * len(v)
+    return "".join(BLOCOS[round((x - menor) / (maior - menor) * 7)] for x in v)
+
+
+def linha(valores: list[float], largura: int, altura: int) -> list[str]:
+    """Gráfico de linha em braille: cada caractere tem 2 x 4 pontos."""
+    pontos_x, pontos_y = largura * 2 - 1, altura * 4 - 1
+    menor, maior = min(valores), max(valores)
+    faixa = (maior - menor) or 1
+    passos = max(len(valores) - 1, 1)
+    pontos = [
+        (round(i / passos * pontos_x), round((maior - v) / faixa * pontos_y))
+        for i, v in enumerate(valores)
+    ]
+    bits = ((0x01, 0x02, 0x04, 0x40), (0x08, 0x10, 0x20, 0x80))
+    tela = [[0] * largura for _ in range(altura)]
+    for (x0, y0), (x1, y1) in zip(pontos, pontos[1:] or pontos):
+        n = max(abs(x1 - x0), abs(y1 - y0), 1)
+        for k in range(n + 1):
+            x, y = round(x0 + (x1 - x0) * k / n), round(y0 + (y1 - y0) * k / n)
+            tela[y // 4][x // 2] |= bits[x % 2][y % 4]
+    return ["".join(chr(0x2800 + c) if c else " " for c in fila) for fila in tela]

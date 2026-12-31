@@ -1,0 +1,7 @@
+.venv/
+__pycache__/
+.pytest_cache/
+.DS_Store
+
+# Lista de ativos de cada pessoa
+meus_ativos.toml

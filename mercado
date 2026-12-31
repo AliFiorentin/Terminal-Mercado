@@ -1,0 +1,16 @@
+#!/bin/zsh
+# Abre o terminal de mercado de qualquer pasta. O ambiente Python fica fora da pasta
+# do projeto, para não ser sincronizado pelo iCloud, Dropbox e parecidos.
+projeto="${0:A:h}"
+if [[ "$(uname)" == Darwin ]]; then
+  dados="$HOME/Library/Application Support"
+else
+  dados="${XDG_DATA_HOME:-$HOME/.local/share}"
+fi
+export UV_PROJECT_ENVIRONMENT="$dados/Terminal-Mercado/venv"
+export PYTHONDONTWRITEBYTECODE=1
+if ! command -v uv >/dev/null; then
+  echo "Falta o programa uv. Veja como instalar em https://docs.astral.sh/uv/" >&2
+  exit 1
+fi
+exec uv run --quiet --no-dev --frozen --project "$projeto" python "$projeto/tela.py" "$@"

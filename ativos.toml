@@ -1,0 +1,27 @@
+# Ativos que aparecem na tela: código na B3 = nome (até 15 letras).
+# São só exemplos conhecidos, não uma recomendação.
+# Para usar a sua lista, copie este arquivo para meus_ativos.toml, que fica fora do Git.
+
+[acoes]
+PETR4 = "Petrobras"
+VALE3 = "Vale"
+ITUB4 = "Itaú"
+BBDC4 = "Bradesco"
+BBAS3 = "Banco do Brasil"
+B3SA3 = "B3"
+ABEV3 = "Ambev"
+WEGE3 = "WEG"
+SUZB3 = "Suzano"
+RENT3 = "Localiza"
+
+[fiis]
+HGLG11 = "Pátria Log"
+KNRI11 = "Kinea Renda"
+MXRF11 = "Maxi Renda"
+XPML11 = "XP Malls"
+VISC11 = "Vinci Shopping"
+KNCR11 = "Kinea CRI"
+BTLG11 = "BTG Logística"
+XPLG11 = "XP Log"
+HGRU11 = "Pátria Urbana"
+CPTS11 = "Capitânia"
