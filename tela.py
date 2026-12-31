@@ -161,24 +161,31 @@ class Lista(Painel):
         resto = largura - 37 - (7 if com_codigo else 0) - (18 if com_data else 0)
         return com_codigo, com_data, max(resto, 1)
 
+    def trecho(self) -> tuple[int, int]:
+        """Primeiro e último ativo à vista. Se a lista não cabe inteira, acompanha o escolhido."""
+        total, altura = len(self.app.grupo.ativos), self.content_size.height
+        inicio = max(0, min(self.app.escolhida - altura // 2, total - altura))
+        return inicio, min(inicio + altura, total)
+
     def atualizar(self) -> None:
         grupo = self.app.grupo
-        grafico = f"gráfico: últimos {min(self.colunas()[2], 60)} pregões"
+        pregoes = f"{min(self.colunas()[2], 60)} pregões"
+        onde = f"{grupo.titulo} {self.app.escolhida + 1} de {len(grupo.ativos)}"
+        inicio, fim = self.trecho()
+        fora = [f"{seta} mais {n}" for seta, n in (("↑", inicio), ("↓", len(grupo.ativos) - fim)) if n]
+        if fora:
+            onde = f"{onde} · {' '.join(fora)}"
         self.titulo = cabe(
-            self.content_size.width - 4,
-            f"{grupo.titulo} {self.app.escolhida + 1} de {len(grupo.ativos)} · {grafico}",
-            f"{grupo.titulo} · {grafico}",
+            self.content_size.width - 4, f"{onde} · gráfico: últimos {pregoes}", f"{onde} · {pregoes}", onde
         )
         super().atualizar()
 
     def render(self) -> Text:
         com_codigo, com_data, espaco = self.colunas()
         largura = self.content_size.width
-        ativos, altura = self.app.grupo.ativos, self.content_size.height
-        # Se a lista não cabe inteira, mostra o trecho em volta do ativo escolhido.
-        inicio = max(0, min(self.app.escolhida - altura // 2, len(ativos) - altura))
+        inicio, fim = self.trecho()
         filas = []
-        for n, (ativo, l) in list(enumerate(zip(ativos, self.leituras())))[inicio:inicio + altura]:
+        for n, (ativo, l) in list(enumerate(zip(self.app.grupo.ativos, self.leituras())))[inicio:fim]:
             fila = Text()
             if com_codigo:
                 fila.append(f"{ativo.curto:<7}", style=AMBAR)
@@ -623,7 +630,8 @@ class Terminal(App):
         principal = self.screen_stack[0]
         principal.set_class(largura < LARGURA_MINIMA or altura < ALTURA_MINIMA, "pequena")
         principal.set_class(largura >= 110, "larga")
-        self.linhas_da_lista = 12 if altura >= 32 else 7
+        # A lista cresce com a janela; o gráfico fica com pelo menos um terço da altura.
+        self.linhas_da_lista = max(altura - 8 - max(9, altura // 3), 1)
         self.redesenhar()
 
     def redesenhar(self) -> None:

@@ -65,6 +65,13 @@ git pull
 | `r` | atualiza os dados |
 | `q` | sai |
 
+No topo ficam sempre Ibovespa, IFIX, petróleo, ouro e bitcoin; à direita, os números do Brasil.
+
+### Percorrer a lista
+
+A lista cresce com a altura da janela. Quando nem todos os ativos cabem, o título avisa quantos ficaram de fora, como em `Ações 1 de 8 · ↓ mais 1`.
+Desça com as setas para chegar até eles ou aumente a janela.
+
 ### Ver os FIIs
 
 Aperte `tab` para ir das ações aos FIIs e voltar.
@@ -78,7 +85,7 @@ Aperte `tab` para ir das ações aos FIIs e voltar.
 
 ![Pesquisa de ativos](imagens/pesquisa.png)
 
-O ativo entra na tela na hora e fica salvo em `meus_ativos.toml`, na pasta do projeto.
+O ativo entra na tela na hora, no fim da lista, e fica salvo em `meus_ativos.toml`, na pasta do projeto.
 
 ![Ativo adicionado](imagens/adicionado.png)
 
@@ -131,7 +138,7 @@ HGLG11 = "Pátria Log"
 | Ibovespa, IFIX, Brent, ouro e bitcoin | Yahoo Finance | `^BVSP`, `IFIX.SA`, `BZ=F`, `GC=F`, `BTC-USD` |
 | Ações, FIIs e pesquisa | Yahoo Finance | código da B3 com `.SA` |
 
-- As cotações do Yahoo chegam com atraso, de cerca de 15 minutos na B3. A tela mostra a hora de cada uma, em Brasília.
+- As cotações do Yahoo chegam com atraso, de cerca de 15 minutos na B3. A tela mostra a data de cada uma e, se couber, a hora de Brasília.
 - A variação do dia compara o preço com o fechamento anterior informado pelo Yahoo.
 - O gráfico grande usa fechamentos sem ajuste por dividendos ou rendimentos.
 - As cotações são consultadas a cada 2 minutos; o Banco Central, a cada 30.
@@ -142,6 +149,7 @@ HGLG11 = "Pátria Log"
 |---|---|
 | `antigo` | a fonte não respondeu em 20 segundos; é o último dado guardado |
 | `sem dado` | a fonte não respondeu e não há nada guardado, ou o código não existe no Yahoo |
+| `↓ mais 3` no título da lista | há mais 3 ativos abaixo; desça com as setas ou aumente a janela |
 | "Aumente a janela" | a janela tem menos de 80 x 24 caracteres |
 
 Listas longas fazem mais pedidos ao Yahoo, que pode recusar alguns. Aperte `r` depois de um tempo.
