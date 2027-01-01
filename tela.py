@@ -3,10 +3,11 @@
 import asyncio
 import threading
 from contextlib import nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 
 from rich.text import Text
+from textual import events, on
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
@@ -17,7 +18,7 @@ from textual.widgets.option_list import Option
 import alertas
 import fontes
 from alertas import ATINGIDO, VENCIDO, Alerta
-from desenho import br, linha, mes, mini, quando, variacao
+from desenho import br, linhas, mes, mini, quando, variacao
 from fontes import BC, GRUPOS, INDICES, ITENS, SECOES, YAHOO, Achado, Ativo, Grupo
 
 PRAZO = 20  # segundos até declarar que a fonte não respondeu
@@ -28,12 +29,15 @@ ESPERA_DIGITAR = 0.4  # segundos sem digitar até pesquisar
 
 AMBAR, VERDE, VERMELHO, AMARELO = "#ffa028", "#00d26a", "#ff5555", "#ffe000"
 BRANCO, CINZA = "#f2f2f2", "#9a9a9a"
+CORES_MEDIAS = {"50": "#4f9cff", "200": "#e05fb0"}
+SEIS_MESES = 126  # pregões
 
 
 @dataclass
 class Leitura:
     dado: dict | None  # última resposta boa, nova ou guardada
     estado: str = "buscando"  # buscando, ok ou falhou
+    erro: Exception | None = None  # por que falhou
 
     @property
     def antigo(self) -> bool:
@@ -209,18 +213,39 @@ class Lista(Painel):
 
 
 class Grafico(Painel):
+    """O ativo escolhido na lista em 6 meses ou, em tela cheia, o aberto com GP em 1 ano."""
+
+    @property
+    def ativo(self) -> Ativo:
+        return self.app.aberto or self.app.ativo
+
     def leituras(self) -> list[Leitura]:
-        return [self.app.leituras[self.app.ativo.codigo]]
+        return [self.app.leituras[self.ativo.codigo]]
 
     def atualizar(self) -> None:
-        ativo = self.app.ativo
+        ativo = self.ativo
         nome = f"{ativo.curto} · {ativo.nome}"
+        periodo = "1 ano" if self.app.aberto else "6 meses"
+        moeda = ativo.unidade.split()[0]
         self.titulo = cabe(
             self.content_size.width - 4,
-            f"{nome} · fechamentos diários em 6 meses, em R$",
-            f"{nome} · 6 meses, em R$",
+            f"{nome} · fechamentos diários em {periodo}, em {moeda}",
+            f"{nome} · {periodo}, em {moeda}",
+            f"{ativo.curto} · {periodo}, em {moeda}",
         )
         super().atualizar()
+
+    def legenda(self, medias: dict[str, list[float | None]], largura: int) -> Text:
+        """Cor e valor atual de cada média, no texto mais completo que couber."""
+        opcoes = []
+        for formato in ("média {} dias {}", "MM{} {}", "MM{}"):
+            texto = Text()
+            for n, serie in medias.items():
+                atual = "sem dado" if serie[-1] is None else br(serie[-1])
+                texto.append("  ━ ", style=CORES_MEDIAS[n])
+                texto.append(formato.format(n, atual), style=BRANCO)
+            opcoes.append(texto)
+        return next((t for t in opcoes if t.cell_len <= largura), Text())
 
     def render(self) -> Text:
         [l] = self.leituras()
@@ -228,17 +253,24 @@ class Grafico(Painel):
         if not l.dado:
             return Text(l.vazio, style=AMARELO)
         d = l.dado
-        serie = d["fechamentos"]
+        pregoes = fontes.PREGOES if self.app.aberto else SEIS_MESES
+        serie, dias = d["fechamentos"][-pregoes:], d["dias"][-pregoes:]
+        medias = {n: m[-pregoes:] for n, m in d.get("medias", {}).items()}  # dado guardado antes não tem
+        unidade = self.ativo.unidade
         resumo = Text.assemble(
-            (f"R$ {br(d['valor'])}", f"bold {BRANCO}"), "  ", (variacao(d["variacao"]), cor(d["variacao"]))
+            (unidade.format(br(d["valor"])), f"bold {BRANCO}"), "  ", (variacao(d["variacao"]), cor(d["variacao"]))
         )
         if l.antigo:
             resumo.append("  antigo", style=AMARELO)
-        extra = Text(f"anterior R$ {br(d['anterior'])}", style=CINZA)
+        resumo.append_text(self.legenda(medias, largura - resumo.cell_len))
+        extra = Text(f"anterior {unidade.format(br(d['anterior']))}", style=CINZA)
         if resumo.cell_len + extra.cell_len < largura:
             resumo = pontas(resumo, extra, largura)
 
-        menor, maior = min(serie), max(serie)
+        series = [serie, *medias.values()]
+        cores = [AMBAR, *(CORES_MEDIAS[n] for n in medias)]
+        valores = [v for s in series for v in s if v is not None]
+        menor, maior = min(valores), max(valores)
         eixo = max(len(br(maior)), len(br(menor))) + 1
         larg_g, alt_g = largura - eixo, altura - 2
         if larg_g < 10 or alt_g < 2:
@@ -247,11 +279,11 @@ class Grafico(Painel):
         if alt_g >= 5 and alt_g % 2:
             marcas[alt_g // 2] = (maior + menor) / 2
         filas = [resumo]
-        for n, desenho in enumerate(linha(serie, larg_g, alt_g)):
+        for n, trechos in enumerate(linhas(series, larg_g, alt_g)):
             rotulo = br(marcas[n]) if n in marcas else ""
-            filas.append(Text.assemble((f"{rotulo:>{eixo - 1}} ", CINZA), (desenho, AMBAR)))
-        inicio, fim = quando(d["dias"][0]), quando(d["dias"][-1])
-        meio = quando(d["dias"][(len(serie) - 1) // 2])
+            filas.append(Text.assemble((f"{rotulo:>{eixo - 1}} ", CINZA), *((t, cores[s]) for t, s in trechos)))
+        inicio, fim = quando(dias[0]), quando(dias[-1])
+        meio = quando(dias[(len(serie) - 1) // 2])
         datas = f"{inicio}{meio:^{larg_g - 20}}{fim}" if larg_g >= 34 else f"{inicio}{fim:>{larg_g - 10}}"
         filas.append(Text(" " * eixo + datas, style=CINZA))
         return Text("\n").join(filas)
@@ -352,6 +384,8 @@ class Situacao(Static):
         fim = ["/ pesquisar", "p alerta", "r atualizar", "q sair"]
         longas = ["↑ ↓ trocar ativo", *["← → página"] * com_paginas, *["tab ações/FIIs"] * com_grupos, *fim]
         curtas = ["↑↓ ativo", *["←→ página"] * com_paginas, *[f"tab {outro}"] * com_grupos, *fim]
+        if self.app.aberto:
+            longas = curtas = ["enter comando", "esc voltar", "r atualizar", "q sair"]
         # Do texto mais completo ao mais curto; no aperto, "r atualizar" fica só no README.
         opcoes = [("   ".join(longas), longo), ("  ".join(curtas), curto),
                   ("  ".join(t for t in curtas if t != "r atualizar"), curto)]
@@ -389,9 +423,26 @@ class Situacao(Static):
         return f"{sigla}{quais} não respondeu. {fim_curto}", longo
 
 
+class Comando(Input):
+    """Linha de comando: um código e a função, como NVDA GP."""
+
+    BINDINGS = [Binding("escape", "sair", "Sair do comando")]
+
+    def __init__(self) -> None:
+        super().__init__(
+            placeholder="enter para digitar · NVDA GP abre o gráfico com médias de 50 e 200 dias",
+            select_on_focus=False, id="comando",
+        )
+
+    def action_sair(self) -> None:
+        self.value = ""
+        self.screen.set_focus(None)
+
+
 class Pesquisa(ModalScreen[Achado | None]):
     """Barra de pesquisa: devolve o papel escolhido, ou nada se a pessoa desistir."""
 
+    AUTO_FOCUS = "Input"
     BINDINGS = [
         Binding("escape", "dismiss(None)", "Fechar"),
         Binding("up", "mover(-1)", "Anterior", priority=True),
@@ -461,6 +512,7 @@ class Pesquisa(ModalScreen[Achado | None]):
 class Alertas(ModalScreen[float | None]):
     """Devolve o preço do alerta novo. Os que já existem aparecem embaixo e podem ser removidos."""
 
+    AUTO_FOCUS = "Input"
     BINDINGS = [
         Binding("escape", "dismiss(None)", "Fechar"),
         Binding("up", "mover(-1)", "Anterior", priority=True),
@@ -540,7 +592,9 @@ class Alertas(ModalScreen[float | None]):
 class Terminal(App):
     TITLE = "Terminal de mercado"
     ENABLE_COMMAND_PALETTE = False
+    AUTO_FOCUS = None  # a linha de comando só recebe as teclas quando a pessoa começa a digitar
     BINDINGS = [
+        Binding("enter", "comandar", "Comando"),
         Binding("up", "mover(-1)", "Anterior", priority=True),
         Binding("down", "mover(1)", "Próximo", priority=True),
         Binding("left,pageup", "virar(-1)", "Página anterior", priority=True),
@@ -549,7 +603,8 @@ class Terminal(App):
         Binding("slash,a", "pesquisar", "Pesquisar"),
         Binding("p", "alertar", "Alerta de preço"),
         Binding("r", "atualizar", "Atualizar"),
-        Binding("q,escape", "quit", "Sair"),
+        Binding("q", "quit", "Sair"),
+        Binding("escape", "voltar", "Voltar ou sair"),
     ]
     CSS = f"""
     Screen {{ background: #000000; color: {BRANCO}; overflow: hidden; }}
@@ -559,7 +614,14 @@ class Terminal(App):
         border-subtitle-color: {CINZA};
     }}
     Painel.antigo {{ border-subtitle-color: {AMARELO}; }}
+    #linha {{ height: 1; }}
+    #linha Static {{ width: auto; color: {AMBAR}; text-style: bold; }}
+    #comando {{ width: 1fr; height: 1; border: none; padding: 0; background: #000000; color: {AMBAR}; }}
+    #comando:focus {{ background: #1a1a1a; }}
+    #comando > .input--placeholder {{ color: {CINZA}; }}
     Faixa {{ height: 5; }}
+    .baixa Faixa {{ height: 4; border-top: none; }}
+    .gp Lista, .gp Brasil {{ display: none; }}
     Brasil {{ width: 30; }}
     .larga Brasil {{ width: 40; }}
     .larga Painel {{ padding: 0 1; }}
@@ -597,6 +659,13 @@ class Terminal(App):
             self.leituras[codigo] = Leitura(fontes.ler_guardado(codigo))
         self.falha_em: dict[str, datetime] = {}
         self.ultima_consulta: datetime | None = None
+        self.comando, self.espera = Comando(), Static()
+        self.aberto: Ativo | None = None  # ativo do gráfico em tela cheia
+        self.avulso: fontes.Item | None = None  # o que só é consultado enquanto esse gráfico está aberto
+
+    @property
+    def digitando(self) -> bool:
+        return self.screen_stack[0].focused is self.comando
 
     @property
     def grupo(self) -> Grupo:
@@ -628,6 +697,10 @@ class Terminal(App):
 
     def compose(self) -> ComposeResult:
         with Vertical(id="tudo"):
+            with Horizontal(id="linha"):
+                yield Static("> ")
+                yield self.comando
+                yield self.espera
             yield Faixa()
             with Horizontal():
                 with Vertical():
@@ -648,12 +721,15 @@ class Terminal(App):
         principal = self.screen_stack[0]
         principal.set_class(largura < LARGURA_MINIMA or altura < ALTURA_MINIMA, "pequena")
         principal.set_class(largura >= 110, "larga")
+        baixa = altura == ALTURA_MINIMA  # a linha de comando fica no lugar da borda de cima dos índices
+        principal.set_class(baixa, "baixa")
         # A lista cresce com a janela; o gráfico fica com pelo menos um terço da altura.
-        self.linhas_da_lista = max(altura - 8 - max(9, altura // 3), 1)
+        self.linhas_da_lista = max(altura - (8 if baixa else 9) - max(9, altura // 3), 1)
         self.redesenhar()
 
     def redesenhar(self) -> None:
         principal = self.screen_stack[0]  # com a pesquisa aberta, a tela da frente é outra
+        principal.set_class(self.aberto is not None, "gp")
         for lista in principal.query(Lista):
             lista.styles.height = self.por_pagina + 2
         for painel in principal.query(Painel):
@@ -676,15 +752,87 @@ class Terminal(App):
         self.redesenhar()
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
-        # Setas e tab têm prioridade sobre tudo; com a pesquisa aberta, elas são da pesquisa.
-        return action not in ("mover", "virar", "trocar_grupo") or len(self.screen_stack) == 1
+        if action in ("mover", "virar", "trocar_grupo"):
+            # Setas e tab têm prioridade sobre tudo; na pesquisa e no comando, elas são do que se digita.
+            return len(self.screen_stack) == 1 and not self.digitando and not self.aberto
+        return action not in ("pesquisar", "alertar") or not self.aberto  # são da lista
+
+    async def on_event(self, evento: events.Event) -> None:
+        """Letra ou número sem atalho já começa um comando, sem apertar enter antes."""
+        if (isinstance(evento, events.Key) and evento.character and evento.character.isalnum()
+                and len(self.screen_stack) == 1 and not self.digitando
+                and evento.key not in self.screen.active_bindings):
+            self.comando.value = ""
+            self.action_comandar()
+            self.comando.insert_text_at_cursor(evento.character)
+            return
+        await super().on_event(evento)
+
+    def action_comandar(self) -> None:
+        self.screen.set_focus(self.comando)
+        self.comando.cursor_position = len(self.comando.value)
+
+    @on(Input.Submitted, "#comando")
+    def executar(self, evento: Input.Submitted) -> None:
+        codigo, *funcao = evento.value.upper().split() or [""]
+        ativo = fontes.do_codigo(codigo)
+        if funcao not in ([], ["GP"]):
+            self.notify(f"Não conheço a função {' '.join(funcao)}. Use GP, como em NVDA GP.", severity="warning")
+        elif codigo and ativo is None:
+            self.notify(f"{codigo} não é um código válido. Use um como PETR4 ou NVDA.", severity="warning")
+        else:
+            self.screen.set_focus(None)
+            if ativo:
+                self.run_worker(self.abrir(ativo), group="comando", exclusive=True)
+
+    async def abrir(self, ativo: Ativo) -> None:
+        """Abre o gráfico em tela cheia. O que não está na lista é buscado antes."""
+        avulso = None
+        if self.selecionar(ativo.curto):
+            ativo = self.ativo
+        elif self.aberto and self.aberto.codigo == ativo.codigo:
+            ativo, avulso = self.aberto, self.avulso
+        else:
+            item = fontes.item_yahoo(ativo, ativo.curto)
+            leitura = self.leituras[item.chave] = Leitura(fontes.ler_guardado(item.chave))
+            self.espera.update(f"buscando {ativo.curto}…")
+            await self.buscar(item)
+            self.espera.update("")
+            if not leitura.dado:
+                self.notify(f"Não encontrei {ativo.curto} no Yahoo Finance." if isinstance(leitura.erro, fontes.SemDado)
+                            else "O Yahoo Finance não respondeu. Tente de novo.", severity="warning")
+                return
+            ativo = replace(ativo, nome=leitura.dado.get("nome", ""))
+            if all(i.chave != item.chave for i in self.itens):
+                avulso = item
+        self.fechar_grafico()
+        self.aberto, self.avulso = ativo, avulso
+        if avulso:
+            self.itens.append(avulso)
+        if not self.digitando:
+            self.comando.value = ""
+        self.redesenhar()
+
+    def fechar_grafico(self) -> None:
+        if self.avulso in self.itens:
+            self.itens.remove(self.avulso)
+        self.aberto = self.avulso = None
+        self.redesenhar()
+
+    async def action_voltar(self) -> None:
+        if self.aberto:
+            self.fechar_grafico()
+        else:
+            await self.action_quit()
 
     def action_pesquisar(self) -> None:
         self.push_screen(Pesquisa({a.curto for g in self.grupos for a in g.ativos}), self.escolheu)
 
     def escolheu(self, achado: Achado | None) -> None:
-        if achado and not self.selecionar(achado.codigo):
-            self.run_worker(self.adicionar(achado), group="adicionar")
+        if achado:
+            self.fechar_grafico()  # um GP pedido antes pode ter aberto por trás da pesquisa
+            if not self.selecionar(achado.codigo):
+                self.run_worker(self.adicionar(achado), group="adicionar")
 
     def selecionar(self, codigo: str) -> bool:
         """Leva a tela até o ativo, se ele já estiver em algum grupo."""
@@ -720,7 +868,7 @@ class Terminal(App):
             self.notify(f"{achado.codigo} adicionado em {grupo.titulo} e salvo em {arquivo.name}.")
 
     def incluir_item(self, item: fontes.Item) -> None:
-        if item.chave not in self.leituras:
+        if all(i.chave != item.chave for i in self.itens):
             self.itens.append(item)
             self.leituras[item.chave] = Leitura(fontes.ler_guardado(item.chave))
             self.run_worker(self.buscar(item), group=item.chave, exclusive=True)
@@ -796,8 +944,8 @@ class Terminal(App):
             async with self.vagas if item.fonte == YAHOO else nullcontext():
                 leitura.dado = await em_linha_propria(item.buscar)
             leitura.estado = "ok"
-        except Exception:
-            leitura.estado = "falhou"
+        except Exception as erro:
+            leitura.estado, leitura.erro = "falhou", erro
             self.falha_em[item.fonte] = datetime.now(fontes.BRASILIA)
         else:
             self.conferir_alertas(item.chave, leitura.dado)

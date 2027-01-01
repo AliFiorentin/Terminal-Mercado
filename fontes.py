@@ -12,6 +12,7 @@ import time
 import tomllib
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
+from itertools import accumulate
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -19,7 +20,7 @@ import yfinance as yf
 from bcb import PTAX, Expectativas, sgs
 from peewee import OperationalError
 from platformdirs import user_data_path
-from yfinance.exceptions import YFPricesMissingError
+from yfinance.exceptions import YFPricesMissingError, YFTickerMissingError
 
 BRASILIA = ZoneInfo("America/Sao_Paulo")
 ESPERA = 8  # segundos por pedido; o prazo total de cada dado fica na tela
@@ -58,6 +59,9 @@ INDICES = [
 ]
 
 CODIGO_B3 = r"[A-Z0-9]{4}[0-9]{1,2}"
+CODIGO_EUA = r"[A-Z]{1,5}([.-][A-Z])?"
+MEDIAS = (50, 200)  # pregões de cada média móvel
+PREGOES = 252  # cerca de 1 ano, o maior período que a tela mostra
 SECOES = {"acoes": "Ações", "fiis": "FIIs"}  # seção do arquivo e título na tela
 
 
@@ -73,6 +77,16 @@ class Grupo:
 
 def da_b3(codigo: str, nome: str) -> Ativo:
     return Ativo(f"{codigo}.SA", nome, "BRL", "R$ {}")
+
+
+def do_codigo(codigo: str) -> Ativo | None:
+    """O ativo de um código digitado: com número no fim, é da B3; só com letras, dos Estados Unidos."""
+    codigo = codigo.upper().removesuffix(".SA")
+    if re.fullmatch(CODIGO_B3, codigo):
+        return da_b3(codigo, "")
+    if re.fullmatch(CODIGO_EUA, codigo):
+        return Ativo(codigo.replace(".", "-"), "", "USD", "US$ {}")  # BRK.B é BRK-B no Yahoo
+    return None
 
 
 def arquivo_de_ativos() -> Path:
@@ -226,13 +240,22 @@ def insistir(funcao, *args):
     return funcao(*args)
 
 
+def media_movel(valores: list[float], n: int) -> list[float | None]:
+    """Média dos últimos n valores em cada posição; sem n valores ainda, None."""
+    somas = [0, *accumulate(valores)]
+    return [(somas[i] - somas[i - n]) / n if i >= n else None for i in range(1, len(somas))]
+
+
 def cotacao(ativo: Ativo) -> dict:
     return insistir(_cotacao, ativo)
 
 
 def _cotacao(ativo: Ativo) -> dict:
     papel = yf.Ticker(ativo.codigo)
-    historico = papel.history(period="6mo", auto_adjust=False, timeout=ESPERA)["Close"].dropna()
+    try:  # 2 anos: a média de 200 pregões precisa de história antes do período mostrado
+        historico = papel.history(period="2y", auto_adjust=False, timeout=ESPERA)["Close"].dropna()
+    except YFTickerMissingError as erro:
+        raise SemDado(f"{ativo.codigo} não existe no Yahoo") from erro
     # O pedido de um dia traz o fechamento anterior oficial da cotação. O do histórico
     # pode ser de outro contrato (caso do petróleo) e daria uma variação errada.
     try:
@@ -260,14 +283,16 @@ def _cotacao(ativo: Ativo) -> dict:
     if dias[-1] == momento.date().isoformat():
         fechamentos[-1] = preco
     return {
+        "nome": resumo.get("longName") or "",
         "valor": preco,
         "anterior": anterior,
         "variacao": (preco / anterior - 1) * 100,
         "maxima": numero(maxima) if maxima else None,
         "minima": numero(minima) if minima else None,
         "data": momento.tz_convert(BRASILIA).isoformat(),
-        "dias": dias,
-        "fechamentos": fechamentos,
+        "dias": dias[-PREGOES:],
+        "fechamentos": fechamentos[-PREGOES:],
+        "medias": {str(n): media_movel(fechamentos, n)[-PREGOES:] for n in MEDIAS},
     }
 
 

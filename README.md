@@ -1,6 +1,7 @@
 # Terminal de mercado
 
 Ações e FIIs da B3 no terminal, com Ibovespa, IFIX, petróleo, ouro, bitcoin e o painel do Brasil: Selic, CDI, IPCA, dólar e Focus.
+Na linha de comando, `NVDA GP` abre o gráfico diário da Nvidia, ou de outra ação da B3 ou dos Estados Unidos, com as médias de 50 e 200 dias.
 Não precisa de cadastro nem de chave de acesso.
 
 ![Tela com ações](imagens/acoes.png)
@@ -58,15 +59,31 @@ git pull
 
 | Tecla | O que faz |
 |---|---|
+| `enter` | vai para a linha de comando |
 | `↑` `↓` | trocam o ativo e o gráfico |
 | `←` `→` ou Page Up/Page Down | trocam de página, quando a lista tem mais de uma |
 | `tab` | alterna entre ações e FIIs |
 | `/` ou `a` | pesquisa um ativo para adicionar |
 | `p` | cria um alerta de preço para o ativo escolhido |
 | `r` | atualiza os dados |
+| `esc` | fecha o gráfico em tela cheia; na lista, sai |
 | `q` | sai |
 
 No topo ficam sempre Ibovespa, IFIX, petróleo, ouro e bitcoin; à direita, os números do Brasil.
+
+### Abrir um gráfico pela linha de comando
+
+Digite o código e `GP`, como `NVDA GP`, e aperte `enter`. O gráfico abre em tela cheia, com 1 ano de fechamentos diários e as médias dos últimos 50 e 200 pregões.
+
+![Gráfico da Nvidia com as médias de 50 e 200 dias](imagens/grafico.png)
+
+- **Da B3 ou dos Estados Unidos:** código com número no fim, como `PETR4` ou `HGLG11`, é da B3, em reais. Só com letras, como `NVDA` ou `BRK.B`, é dos Estados Unidos, em dólar.
+- **O `GP` é opcional:** só o código também abre o gráfico.
+- **Atalhos:** na lista, `a`, `p`, `q` e `r` minúsculos são atalhos. Para um código que começa com uma dessas letras, aperte `enter` antes ou digite em maiúsculas. Com o gráfico aberto, isso só vale para `q` e `r`.
+- Com o gráfico aberto, digite outro código para trocar ou aperte `esc` para voltar à lista.
+- O ativo aberto assim não entra na sua lista. Alertas e pesquisa continuam só para a B3.
+
+O gráfico menor, embaixo da lista, mostra as mesmas médias em 6 meses. Em janela estreita, elas aparecem como `MM50` e `MM200`.
 
 ### Listas grandes: páginas
 
@@ -142,10 +159,11 @@ HGLG11 = "Pátria Log"
 | Focus do ano que vem (mediana) | Banco Central, Expectativas | ExpectativasMercadoAnuais |
 | Ibovespa, IFIX, Brent, ouro e bitcoin | Yahoo Finance | `^BVSP`, `IFIX.SA`, `BZ=F`, `GC=F`, `BTC-USD` |
 | Ações, FIIs e pesquisa | Yahoo Finance | código da B3 com `.SA` |
+| Ações dos Estados Unidos, pela linha de comando | Yahoo Finance | o próprio código, como `NVDA` |
 
 - As cotações do Yahoo chegam com atraso, de cerca de 15 minutos na B3. A tela mostra a data de cada uma e, se couber, a hora de Brasília.
 - A variação do dia compara o preço com o fechamento anterior informado pelo Yahoo.
-- O gráfico grande usa fechamentos sem ajuste por dividendos ou rendimentos.
+- Os gráficos e as médias usam fechamentos sem ajuste por dividendos ou rendimentos. O último ponto é o preço atual.
 - As cotações são consultadas a cada 2 minutos; o Banco Central, a cada 30.
 
 ## Se algo não aparecer
@@ -154,6 +172,7 @@ HGLG11 = "Pátria Log"
 |---|---|
 | `antigo` | a fonte não respondeu em 20 segundos; é o último dado guardado |
 | `sem dado` | a fonte não respondeu e não há nada guardado, ou o código não existe no Yahoo |
+| `sem dado` em uma média | o ativo ainda não tem 50 ou 200 pregões de histórico |
 | `página 1 de 3` no título da lista | há mais ativos nas outras páginas; use `←` e `→` |
 | "Aumente a janela" | a janela tem menos de 80 x 24 caracteres |
 
