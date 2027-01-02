@@ -721,7 +721,7 @@ class Terminal(App):
         principal = self.screen_stack[0]
         principal.set_class(largura < LARGURA_MINIMA or altura < ALTURA_MINIMA, "pequena")
         principal.set_class(largura >= 110, "larga")
-        baixa = altura == ALTURA_MINIMA  # a linha de comando fica no lugar da borda de cima dos índices
+        baixa = altura < 28  # a linha de comando fica no lugar da borda de cima dos índices
         principal.set_class(baixa, "baixa")
         # A lista cresce com a janela; o gráfico fica com pelo menos um terço da altura.
         self.linhas_da_lista = max(altura - (8 if baixa else 9) - max(9, altura // 3), 1)
